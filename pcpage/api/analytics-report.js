@@ -1,8 +1,10 @@
 // api/analytics-report.js  (Vercel serverless function, free plan)
-// Needs one Vercel environment variable: GEMINI_API_KEY  (optional: GEMINI_MODEL)
+// Gemini Interactions API + gemini-3.8-flash.
+// Needs one Vercel environment variable: GEMINI_API_KEY
 // Only signed-in admins can use it, and the key never reaches the browser.
 const PROJECT = "barangaydocs-df957";
-const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const MODEL = "gemini-3.8-flash";
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 const ORIGINS = [
   "https://barangaydocs-df957.web.app",
   "https://barangaydocs-df957.firebaseapp.com",
@@ -12,30 +14,56 @@ const ORIGINS = [
 const COOLDOWN_MS = 15000;
 const lastCall = new Map(); // best effort: per warm server instance
 
-const SYSTEM = [
+const PROMPT = [
   "You write short analytics reports for the officials of Barangay Banicain, Olongapo City, Philippines.",
-  "The input is JSON with aggregated numbers about document requests, priority sectors (PWD, Senior, Pregnant) and the FAQ chatbot, for the filters the admin picked.",
+  "Below the line DATA is JSON with aggregated numbers about document requests, priority sectors (PWD, Senior, Pregnant) and the FAQ chatbot, for the filters the admin picked.",
   "Rules:",
   "- Plain, friendly English for non-technical staff. No jargon.",
-  "- Use ONLY numbers present in the input. Never invent figures, causes or trends you cannot see.",
+  "- Use ONLY numbers present in the data. Never invent figures, causes or trends you cannot see.",
   "- If total requests are under 20, say conclusions are tentative.",
   "- Compare priority sectors with Regular on processing time when data exists. Mention unanswered FAQ questions and rejection rates when they matter.",
-  "- findings: 3 to 5 items. concerns: 0 to 4 items (empty if nothing is wrong). actions: 3 to 5 concrete, practical steps.",
-  "- Each item is one sentence. Do not identify any individual.",
+  "- Each item is one sentence. Do not identify or guess any individual.",
+  "Reply with ONLY one JSON object, no markdown and no code fences, exactly in this shape:",
+  "{\"headline\": string, \"summary\": string (2-3 sentences), \"findings\": string[3-5], \"concerns\": string[0-4, empty if nothing is wrong], \"actions\": string[3-5 concrete steps]}",
+  "DATA:",
 ].join("\n");
 
-const SCHEMA = {
-  type: "OBJECT",
-  properties: {
-    headline: {type: "STRING"}, summary: {type: "STRING"},
-    findings: {type: "ARRAY", items: {type: "STRING"}},
-    concerns: {type: "ARRAY", items: {type: "STRING"}},
-    actions: {type: "ARRAY", items: {type: "STRING"}},
-  },
-  required: ["headline", "summary", "findings", "concerns", "actions"],
-};
 const clip = (v, n) => String(v || "").slice(0, n);
 const list = (a, k) => (Array.isArray(a) ? a : []).slice(0, k).map((x) => clip(x, 300)).filter(Boolean);
+
+// Privacy: the page already sends only totals. As a second guard, mask anything that
+// looks like an email or a phone/ID number inside the few free-text fields.
+const scrub = (v) => {
+  if (typeof v === "string") {
+    return v.replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email]").replace(/\+?\d[\d\s().-]{5,}\d/g, "[number]");
+  }
+  if (Array.isArray(v)) return v.map(scrub);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x)]));
+  return v;
+};
+
+// Interactions API answer: steps[] -> type "model_output" -> content[] -> type "text"
+const outputText = (d) => (Array.isArray(d && d.steps) ? d.steps : [])
+    .filter((s) => s && s.type === "model_output")
+    .flatMap((s) => (Array.isArray(s.content) ? s.content : []))
+    .filter((c) => c && c.type === "text" && typeof c.text === "string")
+    .map((c) => c.text).join("");
+
+const parseJson = (text) => {
+  const t = text.replace(/```(?:json)?/gi, "");
+  const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  if (a < 0 || b <= a) throw new Error("no JSON object");
+  return JSON.parse(t.slice(a, b + 1));
+};
+
+// Gemini HTTP status -> what we tell the page (never the key, never Google's raw body)
+const upstream = (status) => {
+  if (status === 429) return [429, "AI quota or rate limit reached. Try again later."];
+  if (status === 400) return [502, "AI request was rejected (400). Check the model and request format."];
+  if (status === 401 || status === 403) return [502, "AI key was rejected (" + status + "). Check GEMINI_API_KEY in Vercel."];
+  if (status === 404) return [502, "AI model or endpoint not found (404)."];
+  return [502, "AI service error (" + status + "). Try again in a moment."];
+};
 
 module.exports = async (req, res) => {
   const origin = req.headers.origin;
@@ -69,36 +97,56 @@ module.exports = async (req, res) => {
 
   // 2) Validate input + cooldown
   const summary = req.body && req.body.summary;
-  const json = JSON.stringify(summary || null);
+  const json = JSON.stringify(summary ? scrub(summary) : null);
   if (!summary || typeof summary !== "object" || json.length > 20000) return res.status(400).json({error: "Invalid summary."});
   if (Date.now() - (lastCall.get(uid) || 0) < COOLDOWN_MS) return res.status(429).json({error: "Please wait a moment."});
   lastCall.set(uid, Date.now());
+  const fail = (code, msg) => { lastCall.delete(uid); return res.status(code).json({error: msg}); };
 
-  // 3) One small Gemini call
-  const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
-    method: "POST",
-    headers: {"Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY},
-    body: JSON.stringify({
-      systemInstruction: {parts: [{text: SYSTEM}]},
-      contents: [{role: "user", parts: [{text: json}]}],
-      generationConfig: {
-        temperature: 0.3, maxOutputTokens: 1200,
-        responseMimeType: "application/json", responseSchema: SCHEMA,
-        thinkingConfig: {thinkingBudget: 0}, // remove this line if you switch to a Pro model
-      },
-    }),
-  });
-  if (!g.ok) { console.error("Gemini error", g.status, (await g.text()).slice(0, 500)); return res.status(502).json({error: "AI service error."}); }
+  // 3) One small Gemini Interactions call (prompt + aggregated data go in `input`)
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 25000);
+  let g;
+  try {
+    g = await fetch(GEMINI_URL, {
+      method: "POST",
+      signal: ctl.signal,
+      headers: {"Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY},
+      body: JSON.stringify({
+        model: MODEL,
+        input: PROMPT + "\n" + json,
+        store: false, // do not keep the request or answer on Google's side
+        generation_config: {
+          temperature: 0.3,
+          thinking_level: "low", // 3.8 Flash does not support "minimal"
+          max_output_tokens: 2048, // room for the report plus a little thinking
+        },
+      }),
+    });
+  } catch (e) {
+    console.error("Gemini request failed:", e && e.name);
+    return fail(504, e && e.name === "AbortError" ? "AI took too long. Try again." : "Could not reach the AI service.");
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!g.ok) {
+    console.error("Gemini error", g.status, (await g.text()).slice(0, 500));
+    const [code, msg] = upstream(g.status);
+    return fail(code, msg);
+  }
+
   try {
     const d = await g.json();
-    const out = JSON.parse(d.candidates[0].content.parts.map((p) => p.text || "").join(""));
+    if (d.status && d.status !== "completed") throw new Error("status " + d.status);
+    const out = parseJson(outputText(d));
+    if (!out.headline || !out.summary) throw new Error("missing fields");
     return res.status(200).json({
       headline: clip(out.headline, 300), summary: clip(out.summary, 900),
       findings: list(out.findings, 5), concerns: list(out.concerns, 4), actions: list(out.actions, 5),
       model: MODEL, generatedAt: Date.now(), cached: false,
     });
   } catch (e) {
-    console.error("Bad Gemini answer", e);
-    return res.status(502).json({error: "AI returned an unreadable answer."});
+    console.error("Bad Gemini answer:", e.message);
+    return fail(502, "AI returned an unreadable answer. Try again.");
   }
 };
