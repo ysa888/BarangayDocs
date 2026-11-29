@@ -7,6 +7,7 @@ import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebase
 import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-auth.js";
 import { getFirestore, collection, onSnapshot, doc, getDoc, query, where } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
 
+
 const firebaseConfig = {
     apiKey: "AIzaSyDqRAX7DEFl2r6JbDpdsEOkip3jblgRTag",
     authDomain: "barangaydocs-df957.firebaseapp.com",
@@ -483,8 +484,80 @@ function renderAI() {
     if (tq.length) I.push([`Most repeated unanswered question: "${clip(tq[0].q, 60)}" (${tq[0].count}x)`, topCfg]);
     if (waiting) I.push([`${waiting} unanswered question${waiting === 1 ? '' : 's'} still waiting for a knowledge entry`, waitCfg]);
     const ap = KB.filter(k => k.status === 'approved').length; if (KB.length) I.push([`${ap} of ${KB.length} knowledge entries are approved and live`, kbCfg]);
-    const ins = $('aiIns'); ins.innerHTML = ''; I.forEach(([t, cfg]) => { const c = el('span', '', t); clickable(c, cfg); ins.appendChild(c); });
+    aiLabel(); const ins = $('aiIns'); ins.innerHTML = ''; I.forEach(([t, cfg]) => { const c = el('span', '', t); clickable(c, cfg); ins.appendChild(c); });
 }
+
+/* ---------- AI report (runs ONLY when the admin clicks the button) ----------
+   Sends one small block of totals to the Cloud Function. No names, no uids, no raw rows.
+   The Gemini key stays on the server (process.env.GEMINI_API_KEY inside functions/index.js). */
+const REPORT_URL = 'https://barangaydocs-pcpage.vercel.app/api/analytics-report';   // your Vercel site
+async function callReport(payload) {
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch(REPORT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(payload) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(data.error || 'HTTP ' + res.status); e.status = res.status; throw e; }
+    return { data };
+}
+/* saved reports (this browser, 24h): the same numbers never cost tokens twice */
+const aiKey = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return 'aiReport:' + (h >>> 0); };
+const aiCacheGet = (s) => { try { const c = JSON.parse(localStorage.getItem(aiKey(s))); return c && Date.now() - c.at < 864e5 ? Object.assign(c.r, { cached: true }) : null; } catch (e) { return null; } };
+const aiCacheSet = (s, r) => { try { localStorage.setItem(aiKey(s), JSON.stringify({ at: Date.now(), r })); } catch (e) { /* storage blocked or full */ } };
+let AIR = { sig: '', report: null };
+function aiSummary() {
+    const R = CUR, n = R.length, obj = (m, k = 12) => Object.fromEntries(top(m).slice(0, k)), decided = (a) => a.filter(r => grp(r.st) !== 'pending');
+    const acc = R.filter(r => grp(r.st) === 'accepted').length, rej = R.filter(r => r.st === 'Rejected').length, d = acc + rej;
+    const days = (a) => { const t = a.filter(r => r.decided).map(r => (r.decided - r.created) / 864e5).filter(x => x >= 0); return t.length ? +(t.reduce((s, x) => s + x, 0) / t.length).toFixed(1) : null; };
+    const X = sectorStats(R), ag = R.map(r => r.age).filter(a => a != null).sort((a, b) => a - b);
+    const p = +$('period').value, cut = p ? Date.now() - p * 864e5 : 0;
+    const RT = AI.ratings.filter(r => r.n >= 1 && r.n <= 5 && (!p || (r.at && +r.at >= cut)));
+    const US = AI.usage.filter(u => !p || (u.date && +u.date >= cut - 864e5));
+    const wait = AI.unans.filter(u => (u.status || 'new') === 'new');
+    return {
+        filters: Object.fromEntries(filterLines()),
+        requests: { total: n, accepted: acc, rejected: rej, pending: n - d, acceptanceRatePct: d ? pct(acc, d) : null, avgProcessingDays: days(R) },
+        byStatus: obj(tally(R, r => r.st)),
+        topDocuments: top(tally(R, r => r.doc)).slice(0, 8).map(([name, count]) => { const x = decided(R.filter(r => r.doc === name));
+            return { name, count, rejectionRatePct: x.length >= 5 ? pct(x.filter(r => r.st === 'Rejected').length, x.length) : null }; }),
+        byGender: obj(tally(R, r => r.gender)), byCivilStatus: obj(tally(R, r => r.civil)),
+        byWeekday: obj(tally(R, r => DAYS[(r.created.getDay() + 6) % 7])), byMonth: obj(tally(R, r => ymd(r.created).slice(0, 7))),
+        age: ag.length ? { n: ag.length, mean: +(ag.reduce((s, a) => s + a, 0) / ag.length).toFixed(1), median: q(ag, .5), min: ag[0], max: ag[ag.length - 1] } : null,
+        prioritySectors: { rows: X.rows.map(r => ({ sector: r[0], requests: r[1], avgDays: r[4] == null ? null : +r[4] })), deniedClaims: X.denied.length },
+        faqAssistant: { ratings: RT.length, avgStars: RT.length ? +(RT.reduce((s, r) => s + r.n, 0) / RT.length).toFixed(2) : null,
+            questionsAsked: US.reduce((s, u) => s + u.asked, 0), questionsAnswered: US.reduce((s, u) => s + u.answered, 0), unansweredWaiting: wait.length,
+            topUnanswered: [...wait].sort((a, b) => b.count - a.count).slice(0, 5).map(u => ({ question: clip(u.q, 100), timesAsked: u.count })),
+            knowledgeEntries: AI.kb.length, approved: AI.kb.filter(k => k.status === 'approved').length }
+    };
+}
+function aiLabel() {   // button text tells the admin whether the saved report still matches the screen
+    const b = $('aiGen'); if (!b || b.disabled) return;
+    b.textContent = !AIR.report ? 'Generate AI report' : AIR.sig === JSON.stringify(aiSummary()) ? 'Regenerate' : 'Update report for current data';
+}
+function showAiReport(r) {
+    const body = $('aiBody'); body.innerHTML = '';
+    body.append(el('div', 'ai-lead', r.headline), el('div', 'ai-sum', r.summary));
+    const cols = el('div', 'ai-cols');
+    [['What stands out', r.findings], ['Watch out for', r.concerns], ['Suggested actions', r.actions]].forEach(([h, items]) => {
+        if (!items || !items.length) return;
+        const box = el('div'), ul = el('ul'); box.appendChild(el('h4', '', h));
+        items.forEach(t => ul.appendChild(el('li', '', t))); box.appendChild(ul); cols.appendChild(box);
+    });
+    body.appendChild(cols);
+    const f = $('aiFoot'); f.hidden = false;
+    f.textContent = (r.cached ? 'Saved report from ' : 'Generated ') + new Date(r.generatedAt).toLocaleString('en-PH') + ' (' + r.model + '). AI can make mistakes, so check the charts above before acting on it.';
+}
+$('aiGen').addEventListener('click', async () => {
+    if (!CUR.length) { notify('No requests match the current filters.'); return; }
+    const btn = $('aiGen'), summary = aiSummary(), sig = JSON.stringify(summary);
+    btn.disabled = true; btn.textContent = 'Generating\u2026';
+    try {
+        let data = AIR.sig === sig ? null : aiCacheGet(sig);   // same data + click on Regenerate = a fresh take
+        if (!data) ({ data } = await callReport({ summary }));
+        AIR = { sig, report: data }; if (!data.cached) aiCacheSet(sig, data); showAiReport(data);
+    } catch (err) {
+        console.error('AI report failed:', err);
+        notify(err.status === 429 ? 'Please wait a few seconds before generating again.' : 'Could not generate the report. Try again in a moment.');
+    } finally { btn.disabled = false; aiLabel(); }
+});
 
 /* ---------- Export helpers (CSV, Excel, PDF share the same rows) ---------- */
 const REQ_HEAD = ['Reference', 'Document', 'Status', 'Gender', 'Age', 'Civil status', 'Requested', 'Decided', 'Priority sector', 'Priority status'];
