@@ -24,6 +24,7 @@ import {
 import { sendSMS } from './sms.js';
 import { baseValues, effectiveValues, paintDocument } from './docoverrides.js';
 import { openLightbox } from './imageviewer.js';
+import { requireAccess, applySidebar } from './adminpermissions.js';
 
 // Admin-made template view (same renderer the resident preview uses). null = built-in certificate.
 let templateView = null;
@@ -115,19 +116,13 @@ if (isEmbed) {
 // Auth Guard
 // =============================================
 onAuthStateChanged(auth, async (user) => {
-    if (!user) { window.location.href = '../barangaydocs_login.html'; return; }
-
-    const adminDoc = await getDoc(doc(db, 'admins', user.uid));
-    if (!adminDoc.exists() || adminDoc.data().role !== 'admin') {
-        alert('Access denied. Admins only.');
-        await signOut(auth);
-        window.location.href = '../barangaydocs_login.html';
-        return;
-    }
+    const adminData = await requireAccess(auth, db, user, '../barangaydocs_login.html');
+    if (!adminData) return;
 
     if (isPendingPage) initPendingRequests();
     if (isAllPage)     initAllRequests();
     loadSidebarBadges();
+    applySidebar(adminData);
 });
 
 // =============================================

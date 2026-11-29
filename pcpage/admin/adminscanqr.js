@@ -12,6 +12,8 @@ import {
     getFirestore, doc, getDoc, collection, query, where, getDocs,
     updateDoc, serverTimestamp, onSnapshot                          // ✅ FIX #3: added missing imports
 } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
+import { requireAccess, applySidebar } from './adminpermissions.js';
+
 
 // ── Firebase config ──────────────────────────────────────────
 const firebaseConfig = {
@@ -267,36 +269,17 @@ async function openQRModal(docId, data) {
 // ── Auth Guard ───────────────────────────────────────────────
 
 onAuthStateChanged(auth, async (user) => {
-    if (!user) {
-        window.location.href = '../barangaydocs_login.html';
-        return;
-    }
+    const adminData = await requireAccess(auth, db, user, '../barangaydocs_login.html');
+    if (!adminData) return;
 
-    try {
-        const adminDoc = await getDoc(doc(db, 'admins', user.uid));
-        if (!adminDoc.exists() || adminDoc.data().role !== 'admin') {
-            alert('Access denied. Admins only.');
-            await signOut(auth);
-            window.location.href = '../barangaydocs_login.html';
-            return;
-        }
+    // Show admin initials in navbar avatar
+    const initials  = ((adminData.firstName?.[0] || '') + (adminData.lastName?.[0] || '')).toUpperCase() || 'A';
+    const avPh      = document.querySelector('.av-ph');
+    if (avPh) avPh.textContent = initials;
 
-        // Show admin initials in navbar avatar
-        const adminData = adminDoc.data();
-        const initials  = ((adminData.firstName?.[0] || '') + (adminData.lastName?.[0] || '')).toUpperCase() || 'A';
-        const avPh      = document.querySelector('.av-ph');
-        if (avPh) avPh.textContent = initials;
-
-        // ✅ FIX #1: was calling initDashboard() which doesn't exist — correct call is initVerifyPage()
-        initVerifyPage();
-        loadSidebarBadges();
-
-    } catch (err) {
-        console.error('Auth guard error:', err);
-        alert('Access denied. Admins only.');
-        await signOut(auth);
-        window.location.href = '../barangaydocs_login.html';
-    }
+    initVerifyPage();
+    loadSidebarBadges();
+    applySidebar(adminData);
 });
 
 // ── Sidebar ──────────────────────────────────────────────────

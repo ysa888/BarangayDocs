@@ -10,6 +10,7 @@ import {
     getFirestore, collection, query, where, onSnapshot,
     doc, getDoc, updateDoc, addDoc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
+import { requireAccess, applySidebar } from './adminpermissions.js';
 import { sendSMS } from './sms.js';
 
 const firebaseConfig = {
@@ -351,14 +352,9 @@ function loadSidebarBadges() {
 
 // ---------- init ----------
 onAuthStateChanged(auth, async (user) => {
-    if (!user) { window.location.href = '../barangaydocs_login.html'; return; }
-    const adminDoc = await getDoc(doc(db, 'admins', user.uid));
-    if (!adminDoc.exists() || adminDoc.data().role !== 'admin') {
-        alert('Access denied. Admins only.');
-        await signOut(auth);
-        window.location.href = '../barangaydocs_login.html';
-        return;
-    }
+    const adminData = await requireAccess(auth, db, user, '../barangaydocs_login.html');
+    if (!adminData) return;
+    applySidebar(adminData);
 
     onSnapshot(collection(db, 'profileChangeRequests'), (snap) => {
         allRequests = snap.docs.map(d => ({ id: d.id, ...d.data() }));

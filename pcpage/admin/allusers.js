@@ -15,6 +15,7 @@ import {
     query,        // ← ADDED
     where         // ← ADDED
 } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
+import { requireAccess, applySidebar } from './adminpermissions.js';
 
 // =============================================
 // Firebase Config & Init
@@ -43,21 +44,12 @@ let allUsers = [];
 // Auth Guard
 // =============================================
 onAuthStateChanged(auth, async (user) => {
-    if (!user) {
-        window.location.href = '../barangaydocs_login.html';
-        return;
-    }
-
-    const adminDoc = await getDoc(doc(db, 'admins', user.uid));
-    if (!adminDoc.exists() || adminDoc.data().role !== 'admin') {
-        alert('Access denied. Admins only.');
-        await signOut(auth);
-        window.location.href = '../barangaydocs_login.html';
-        return;
-    }
+    const adminData = await requireAccess(auth, db, user, '../barangaydocs_login.html');
+    if (!adminData) return;
 
     loadAllUsers();
     loadSidebarBadges(); // ← ADDED
+    applySidebar(adminData);
 });
 
 // =============================================

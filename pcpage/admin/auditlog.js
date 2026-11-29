@@ -8,6 +8,7 @@
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-app.js";
 import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-auth.js";
 import { getFirestore, collection, onSnapshot, doc, getDoc, query, where } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
+import { requireAccess, applySidebar } from './adminpermissions.js';
 
 const firebaseConfig = {
     apiKey: "AIzaSyDqRAX7DEFl2r6JbDpdsEOkip3jblgRTag",
@@ -130,12 +131,9 @@ window.toggleSidebar = function () {
 $('sign-out-btn')?.addEventListener('click', async () => { await signOut(auth); window.location.href = '../barangaydocs_login.html'; });
 
 onAuthStateChanged(auth, async (user) => {
-    if (!user) { window.location.href = '../barangaydocs_login.html'; return; }
-    const a = await getDoc(doc(db, 'admins', user.uid));
-    if (!a.exists() || a.data().role !== 'admin') {
-        alert('Access denied. Admins only.');
-        await signOut(auth); window.location.href = '../barangaydocs_login.html'; return;
-    }
+    const adminData = await requireAccess(auth, db, user, '../barangaydocs_login.html');
+    if (!adminData) return;
+    applySidebar(adminData);
     const sub = (name, key) => onSnapshot(collection(db, name),
         (s) => { state[key] = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); },
         (err) => console.error('Audit listener failed:', name, err));
