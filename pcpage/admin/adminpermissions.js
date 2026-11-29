@@ -85,4 +85,7 @@ export function applySidebar(a) {
         s.remove();
     });
     if (sb.firstElementChild?.classList.contains('sidebar-divider')) sb.firstElementChild.remove();
+
+    // Reveal the sidebar only after unauthorized items are removed, so it never flashes fully visible
+    sb.style.visibility = 'visible';
 }
