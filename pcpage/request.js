@@ -20,6 +20,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
 import { baseValues, effectiveValues, paintDocument } from "./admin/docoverrides.js";
 import { loadTemplateForType, createTemplateView } from "./admin/doctemplate.js";
+import { checkFace, preloadFaceCheck, FACE_CHECK_MESSAGES } from "./facecheck.js";
 
 // =============================================
 // Firebase Config & Init
@@ -112,6 +113,8 @@ onAuthStateChanged(auth, async (user) => {
 // Init Page
 // =============================================
 function initPage(user, userData) {
+    priorityUid = user.uid;
+
     const fullName = [
         userData.firstName,
         userData.middleName ? userData.middleName.charAt(0) + '.' : '',
@@ -147,6 +150,7 @@ function initPage(user, userData) {
 
     // Submit request button
     wireRequestPhoto();
+    wirePregnancy();
     wireRequestSteps();
     el('submitRequestBtn')?.addEventListener('click', () => {
         submitRequest(user, userData, fullName);
@@ -210,6 +214,12 @@ function buildRequestCard(id, r) {
     const submitted = r.createdAt ? formatDate(r.createdAt) : '—';
     const pickup = r.readyAt ? formatDate(r.readyAt) : '—';
 
+    // Priority tag (label only - the proof is never shown to residents)
+    let prTag = '';
+    if (r.prioritySector && PRIORITY_LABELS[r.prioritySector] && r.priorityStatus !== 'denied') {
+        prTag = `<span class="pr-tag">Priority: ${PRIORITY_LABELS[r.prioritySector]}${r.priorityStatus === 'declared' ? ' (for review)' : ''}</span>`;
+    }
+
     const card = document.createElement('div');
     card.className = 'request-card';
     card.dataset.status = r.status;
@@ -223,7 +233,7 @@ function buildRequestCard(id, r) {
                 <div class="req-ph" style="display:none;"></div>
             </div>
             <div class="req-name">
-                <h3>${r.documentType || '—'}</h3>
+                <h3>${r.documentType || '—'}${prTag}</h3>
                 <p>Ref: ${r.referenceNo || '—'} &bull; ${submitted}</p>
             </div>
             <span class="badge ${cfg.cls}">${cfg.label}</span>
@@ -414,6 +424,8 @@ async function uploadToCloudinary(file, folder = 'barangaydocs/request_photos') 
 let reqPhotoBlob = null;      // the captured / chosen photo (JPEG blob)
 let reqPhotoStream = null;    // live camera stream while open
 let reqPhotoPreviewUrl = null;
+let reqFaceCheck = null;      // 'passed' | 'skipped' for the accepted photo
+let reqPhotoSeq = 0;          // changes when the camera stops, so a late check result is ignored
 
 function reqPhotoError(msg) {
     const e = el('reqPhotoErr'); if (e) e.textContent = msg || '';
@@ -421,6 +433,8 @@ function reqPhotoError(msg) {
 }
 
 function reqPhotoStopStream() {
+    reqPhotoSeq++;
+    const snap = el('reqPhotoSnapBtn'); if (snap) { snap.disabled = false; snap.textContent = 'Capture'; }
     if (reqPhotoStream) { reqPhotoStream.getTracks().forEach(t => t.stop()); reqPhotoStream = null; }
     const v = el('reqPhotoVideo'); if (v) v.srcObject = null;
 }
@@ -437,6 +451,7 @@ function reqPhotoRender(state) {
 function reqPhotoReset() {
     reqPhotoStopStream();
     reqPhotoBlob = null;
+    reqFaceCheck = null;
     if (reqPhotoPreviewUrl) { URL.revokeObjectURL(reqPhotoPreviewUrl); reqPhotoPreviewUrl = null; }
     const img = el('reqPhotoImg'); if (img) img.removeAttribute('src');
     reqPhotoError('');
@@ -487,6 +502,9 @@ window.addEventListener('resize', () => { if (el('reqPhotoBox')?.dataset.state =
 async function reqPhotoStartCamera() {
     const video = el('reqPhotoVideo');
     reqPhotoError('');
+    reqPhotoBlob = null;          // retaking: the old photo no longer counts
+    reqFaceCheck = null;
+    preloadFaceCheck();
     if (!navigator.mediaDevices?.getUserMedia) {
         return reqPhotoError('Camera is not available on this device or browser. Open BarangayDocs in a browser with camera support (HTTPS).');
     }
@@ -513,8 +531,23 @@ function wireRequestPhoto() {
 
     snapBtn.addEventListener('click', async () => {
         if (!video.videoWidth) return reqPhotoError('Camera is still starting. Try again.');
-        try { reqPhotoSet(await reqPhotoToBlob(video, video.videoWidth, video.videoHeight)); }
-        catch (err) { reqPhotoError('Could not capture the photo. Please try again.'); }
+        const seq = reqPhotoSeq;
+        snapBtn.disabled = true; snapBtn.textContent = 'Checking…';
+        reqPhotoError('');
+        try {
+            const blob = await reqPhotoToBlob(video, video.videoWidth, video.videoHeight);
+            const result = await checkFace(blob);
+            if (seq !== reqPhotoSeq) return;          // closed or restarted while checking
+            if (FACE_CHECK_MESSAGES[result]) {
+                reqPhotoError(FACE_CHECK_MESSAGES[result]);   // camera stays on for another try
+            } else {
+                reqFaceCheck = result;
+                reqPhotoSet(blob);
+            }
+        } catch (err) {
+            if (seq === reqPhotoSeq) reqPhotoError('Could not capture the photo. Please try again.');
+        }
+        if (seq === reqPhotoSeq) { snapBtn.disabled = false; snapBtn.textContent = 'Capture'; }
     });
 }
 
@@ -524,6 +557,12 @@ function wireRequestSteps() {
     el('reqNextBtn').addEventListener('click', () => {
         if (!document.querySelector('.doc-type-btn.selected')) return alert('Please select a document type.');
         if (!el('purposeSelect')?.value) return alert('Please select a purpose.');
+        const pregErr = pregnancyError();
+        if (pregErr) {
+            setPregnancyError(pregErr);
+            el('pregnantRow')?.scrollIntoView?.({ block: 'center' });
+            return;
+        }
         el('modalOverlay')?.classList.remove('show');
         el('photoOverlay')?.classList.add('show');
         // Next popup = take picture: start the camera right away (unless a photo is already taken)
@@ -534,6 +573,235 @@ function wireRequestSteps() {
         el('photoOverlay')?.classList.remove('show');
         el('modalOverlay')?.classList.add('show');
     });
+}
+
+// =============================================
+// Priority: verified PWD / Senior come from the resident record,
+// pregnancy is declared per request with proof + due date
+// =============================================
+const PRIORITY_LABELS = { pwd: 'PWD', senior: 'Senior Citizen', pregnant: 'Pregnant' };
+const PREGNANCY_PROOF_LABEL = 'Proof: medical certificate or prenatal record';   // change here if the barangay accepts something else
+const PREGNANCY_MAX_MONTHS = 10;
+const PROOF_MAX_BYTES = 5 * 1024 * 1024;       // stored proof must end up under 5MB
+const PROOF_MAX_SOURCE_BYTES = 25 * 1024 * 1024; // refuse absurdly large originals before decoding
+const PROOF_MAX_DIMENSION = 1600;
+const PRIORITY_PROOF_FOLDER = 'barangaydocs/priority_proofs';
+
+const NO_PRIORITY = {
+    prioritySector: null,
+    priorityStatus: null,
+    priorityRank: 0,
+    priorityProofUrl: null,
+    priorityProofPublicId: null,
+    priorityExpiresAt: null
+};
+
+let priorityUid = null;
+let pregnantProofBlob = null;
+let pregnantProofPreviewUrl = null;
+
+/** PWD first, then Senior - only a status staff marked 'verified' counts */
+function verifiedSectorOf(r) {
+    if (r.pwdStatus === 'verified') {
+        return { sector: 'pwd', proofUrl: r.pwdProofUrl || null, proofPublicId: r.pwdProofPublicId || null };
+    }
+    if (r.seniorStatus === 'verified') {
+        return { sector: 'senior', proofUrl: r.seniorProofUrl || null, proofPublicId: r.seniorProofPublicId || null };
+    }
+    return null;
+}
+
+function isMaleResident(r) {
+    return String(r.sex || '').trim().toLowerCase() === 'male';
+}
+
+function toDateStr(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** "YYYY-MM-DD" -> local Date at midnight (no timezone shift), or null if invalid */
+function parseLocalDate(str) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ''));
+    if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3];
+    const date = new Date(y, mo - 1, d);
+    if (date.getFullYear() !== y || date.getMonth() !== mo - 1 || date.getDate() !== d) return null;
+    return date;
+}
+
+function pregnancyDueRange() {
+    const now = new Date();
+    const min = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const max = new Date(now.getFullYear(), now.getMonth() + PREGNANCY_MAX_MONTHS, now.getDate());
+    return { min, max };
+}
+
+function setPregnancyDueLimits() {
+    const due = el('pregnantDue'); if (!due) return;
+    const { min, max } = pregnancyDueRange();
+    due.min = toDateStr(min);
+    due.max = toDateStr(max);
+}
+
+function setPregnancyError(msg) {
+    const e = el('pregnantErr'); if (e) e.textContent = msg || '';
+}
+
+/** '' when the pregnancy part is fine (or not ticked); otherwise the message to show */
+function pregnancyError() {
+    if (!el('pregnantCheck')?.checked) return '';
+    const due = parseLocalDate(el('pregnantDue')?.value);
+    if (!due) return 'Enter your expected due date.';
+    const { min, max } = pregnancyDueRange();
+    if (due < min) return 'That due date has already passed. Priority only applies until your due date.';
+    if (due > max) return `Your due date must be within ${PREGNANCY_MAX_MONTHS} months from today.`;
+    if (!pregnantProofBlob) return 'Upload your proof of pregnancy.';
+    return '';
+}
+
+/** Shrink a chosen photo to a JPEG (max 1600px) so phone photos stay well under 5MB */
+function resizeProofImage(file) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+            URL.revokeObjectURL(url);
+            const w = img.naturalWidth, h = img.naturalHeight;
+            if (!w || !h) return reject(new Error('Could not read the image'));
+            const scale = Math.min(1, PROOF_MAX_DIMENSION / Math.max(w, h));
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(w * scale));
+            c.height = Math.max(1, Math.round(h * scale));
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            c.toBlob(b => b ? resolve(b) : reject(new Error('Could not read the image')), 'image/jpeg', 0.85);
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read the image')); };
+        img.src = url;
+    });
+}
+
+async function handlePregnantProof(file) {
+    setPregnancyError('');
+    if (!file) return;
+    if (!/^image\//.test(file.type || '')) {
+        return setPregnancyError('Please choose a photo (JPG or PNG), not another kind of file.');
+    }
+    if (file.size > PROOF_MAX_SOURCE_BYTES) {
+        return setPregnancyError('That photo is too large. Choose a smaller one.');
+    }
+    try {
+        const blob = await resizeProofImage(file);
+        if (blob.size > PROOF_MAX_BYTES) {
+            return setPregnancyError('That photo is too large. Choose a smaller one.');
+        }
+        pregnantProofBlob = blob;
+        if (pregnantProofPreviewUrl) URL.revokeObjectURL(pregnantProofPreviewUrl);
+        pregnantProofPreviewUrl = URL.createObjectURL(blob);
+        const prev = el('pregnantProofPrev');
+        if (prev) { prev.src = pregnantProofPreviewUrl; prev.classList.add('show'); }
+        const btn = el('pregnantProofBtn'); if (btn) btn.textContent = 'Change photo';
+    } catch (err) {
+        console.error('Proof read error:', err);
+        setPregnancyError('Could not read that photo. Please try another one.');
+    }
+}
+
+function pregnancyReset() {
+    const check = el('pregnantCheck'); if (check) check.checked = false;
+    const fields = el('pregnantFields'); if (fields) fields.hidden = true;
+    const due = el('pregnantDue'); if (due) due.value = '';
+    pregnantProofBlob = null;
+    if (pregnantProofPreviewUrl) { URL.revokeObjectURL(pregnantProofPreviewUrl); pregnantProofPreviewUrl = null; }
+    const prev = el('pregnantProofPrev'); if (prev) { prev.removeAttribute('src'); prev.classList.remove('show'); }
+    const btn = el('pregnantProofBtn'); if (btn) btn.textContent = 'Choose photo';
+    setPregnancyError('');
+    setPregnancyDueLimits();
+}
+
+function wirePregnancy() {
+    const check = el('pregnantCheck'); if (!check) return;
+    const label = el('pregnantProofLabel'); if (label) label.textContent = PREGNANCY_PROOF_LABEL;
+    setPregnancyDueLimits();
+
+    check.addEventListener('change', () => {
+        const fields = el('pregnantFields'); if (fields) fields.hidden = !check.checked;
+        setPregnancyError('');
+    });
+    el('pregnantDue')?.addEventListener('input', () => setPregnancyError(''));
+    el('pregnantProofBtn')?.addEventListener('click', () => el('pregnantProofInput')?.click());
+    el('pregnantProofInput')?.addEventListener('change', async (e) => {
+        const input = e.target;
+        const file = input.files?.[0];
+        await handlePregnantProof(file);
+        input.value = '';
+    });
+}
+
+/** Reads the resident record fresh and shows the right priority UI in the request form */
+async function refreshPriorityUI() {
+    const section = el('prioritySection');
+    if (!section || !priorityUid) return;
+    let r = {};
+    try {
+        const snap = await getDoc(doc(db, 'residents', priorityUid));
+        if (snap.exists()) r = snap.data();
+    } catch (err) {
+        console.warn('Could not read priority status:', err);   // submit re-checks anyway
+    }
+    const verified = verifiedSectorOf(r);
+    const showPregnant = !verified && !isMaleResident(r);
+
+    el('priorityVerified').hidden = !verified;
+    if (verified) el('priorityVerifiedChip').textContent = `${PRIORITY_LABELS[verified.sector]} (verified)`;
+    el('pregnantRow').hidden = !showPregnant;
+    if (!showPregnant) pregnancyReset();
+    section.hidden = !(verified || showPregnant);
+}
+
+/**
+ * Priority fields for the new request. Re-reads the resident record at submit time,
+ * so a sector revoked/verified since the page loaded is honoured. Verified PWD/Senior
+ * wins over pregnancy.
+ */
+async function buildPriorityFields(uid) {
+    const snap = await getDoc(doc(db, 'residents', uid));
+    const r = snap.exists() ? snap.data() : {};
+
+    const verified = verifiedSectorOf(r);
+    if (verified) {
+        return {
+            prioritySector: verified.sector,
+            priorityStatus: 'verified',
+            priorityRank: 1,
+            priorityProofUrl: verified.proofUrl,
+            priorityProofPublicId: verified.proofPublicId,
+            priorityExpiresAt: null
+        };
+    }
+
+    if (el('pregnantCheck')?.checked && !isMaleResident(r)) {
+        const err = pregnancyError();
+        if (err) throw new Error(err);
+        let proof;
+        try {
+            proof = await uploadToCloudinary(pregnantProofBlob, `${PRIORITY_PROOF_FOLDER}/pregnant`);
+        } catch (e) {
+            throw new Error('Could not upload your proof of pregnancy. Please try again.');
+        }
+        const due = parseLocalDate(el('pregnantDue').value);
+        return {
+            prioritySector: 'pregnant',
+            priorityStatus: 'declared',
+            priorityRank: 1,
+            priorityProofUrl: proof.url,
+            priorityProofPublicId: proof.publicId,
+            // priority ends at the end of the due date
+            priorityExpiresAt: new Date(due.getFullYear(), due.getMonth(), due.getDate(), 23, 59, 59)
+        };
+    }
+
+    return { ...NO_PRIORITY };
 }
 
 // =============================================
@@ -555,6 +823,16 @@ async function submitRequest(user, userData, fullName) {
         return alert('Please take a live picture of yourself before requesting a document.');
     }
 
+    // Pregnancy fields live on step 1: if they are incomplete, send the resident back there
+    const pregErr = pregnancyError();
+    if (pregErr) {
+        reqPhotoStopStream();
+        el('photoOverlay')?.classList.remove('show');
+        el('modalOverlay')?.classList.add('show');
+        setPregnancyError(pregErr);
+        return alert(pregErr);
+    }
+
     const notes = el('notesInput')?.value.trim() || '';
     const docName = selected.dataset.name;
     const ref = generateRef();
@@ -566,6 +844,7 @@ async function submitRequest(user, userData, fullName) {
 
     try {
         if (submitBtn) submitBtn.textContent = 'Uploading photo…';
+        const priority = await buildPriorityFields(user.uid);   // may upload the pregnancy proof
         const photo = await uploadToCloudinary(reqPhotoBlob);
         if (submitBtn) submitBtn.textContent = 'Submitting…';
 
@@ -574,6 +853,7 @@ async function submitRequest(user, userData, fullName) {
             residentName: fullName,
             requestPhotoUrl: photo.url,
             requestPhotoPublicId: photo.publicId,
+            faceCheck: reqFaceCheck,
             documentType: docName,
             purpose,
             notes,
@@ -585,7 +865,8 @@ async function submitRequest(user, userData, fullName) {
             readyAt: null,
             rejectReason: null,
             docCode: null,
-            qrContent: null
+            qrContent: null,
+            ...priority
         });
 
         closeModal();
@@ -1039,11 +1320,13 @@ window.filterTab = function (status, tabEl) {
 // =============================================
 window.openModal = function () {
     el('modalOverlay')?.classList.add('show');
+    refreshPriorityUI();
 };
 window.closeModal = function () {
     el('modalOverlay')?.classList.remove('show');
     el('photoOverlay')?.classList.remove('show');
     reqPhotoReset();
+    pregnancyReset();
 };
 window.closeModalOutside = function (e) {
     if (e.target === el('modalOverlay')) window.closeModal();

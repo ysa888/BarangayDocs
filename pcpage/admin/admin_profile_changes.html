@@ -250,6 +250,7 @@
     <h3 id="pc-title">Review request</h3>
     <p class="pc-sub" id="pc-sub"></p>
     <div id="pc-diff"></div>
+    <div class="pc-block" id="pc-sector-note" hidden><div class="pc-warn" id="pc-sector-note-txt"></div></div>
     <div class="pc-block"><div class="pc-label">Reason given by resident</div><div id="pc-reason" class="pc-box"></div></div>
     <div class="pc-block" id="pc-proof-block"><div class="pc-label">Supporting document(s) &mdash; click to enlarge</div><div id="pc-proofs" class="pc-proofs"></div></div>
     <div class="pc-block" id="pc-note-block" hidden>
@@ -309,6 +310,7 @@
   .pc-lightbox.show { display:flex; } .pc-lightbox img { max-width:92vw; max-height:92vh; border-radius:8px; }
   .pc-toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--primary); color:#fff; padding:11px 20px; border-radius:12px; font-size:13px; font-weight:700; opacity:0; pointer-events:none; transition:opacity .2s; z-index:1200; }
   .pc-toast.show { opacity:1; }
+  .pc-warn { background:#FFF8E1; border:1px solid #F5D78A; color:#7A5B00; border-radius:10px; padding:9px 12px; font-size:12.5px; font-weight:700; line-height:1.5; }
   @media(max-width:700px){ .pc-row{flex-wrap:wrap} .pc-row .when,.pc-row .st{width:auto} }
 </style>
 

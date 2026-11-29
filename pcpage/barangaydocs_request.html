@@ -142,6 +142,19 @@
     .btn-submit:hover { background: var(--primary-light); }
     .btn-submit[hidden] { display: none; }
 
+    /* PRIORITY (verified PWD / Senior, or pregnancy declared per request) */
+    #prioritySection [hidden] { display: none !important; }
+    .pr-chip { display: inline-block; padding: 5px 14px; border-radius: 20px; background: var(--green-bg); color: var(--green-text); font-size: 12px; font-weight: 800; }
+    .pr-note { display: block; font-size: 12px; color: var(--text-sub); margin-top: 6px; line-height: 1.5; }
+    .s-field label.pr-check { display: flex; align-items: center; gap: 10px; margin-bottom: 0; padding: 12px 16px; border: 2px solid var(--border); border-radius: 12px; background: var(--bg); font-size: 14px; font-weight: 700; color: var(--text-main); text-transform: none; letter-spacing: 0; cursor: pointer; }
+    .pr-check input { width: 18px; height: 18px; accent-color: var(--primary); flex-shrink: 0; }
+    .pr-fields { margin-top: 12px; padding: 14px 16px; border: 2px solid var(--border); border-radius: 12px; }
+    .pr-fields input[type="date"] { width: 100%; border: 2px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; font-family: 'Nunito', sans-serif; font-size: 14px; color: var(--text-main); background: var(--bg); outline: none; transition: border-color 0.2s; }
+    .pr-fields input[type="date"]:focus { border-color: var(--primary-light); background: #fff; }
+    .pr-proof-prev { display: none; max-width: 100%; max-height: 160px; margin-top: 10px; border: 2px solid var(--green); border-radius: 10px; }
+    .pr-proof-prev.show { display: block; }
+    .pr-tag { display: inline-block; margin-left: 8px; padding: 2px 10px; border-radius: 20px; background: #EDE7F6; color: #4527A0; font-size: 11px; font-weight: 800; vertical-align: middle; }
+
     /* SUCCESS MODAL */
     .success-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 600; align-items: center; justify-content: center; }
     .success-overlay.show { display: flex; }
@@ -305,6 +318,31 @@
       <div class="s-field">
         <label>Additional Notes (Optional)</label>
         <textarea id="notesInput" placeholder="Any special instructions…"></textarea>
+      </div>
+      <div class="s-field" id="prioritySection" hidden>
+        <label>Priority</label>
+        <div id="priorityVerified" hidden>
+          <span class="pr-chip" id="priorityVerifiedChip"></span>
+          <span class="pr-note">Your priority is already verified. Your request goes to the front of the line.</span>
+        </div>
+        <div id="pregnantRow" hidden>
+          <label class="pr-check" for="pregnantCheck">
+            <input type="checkbox" id="pregnantCheck">
+            I am pregnant and want priority for this request
+          </label>
+          <div class="pr-fields" id="pregnantFields" hidden>
+            <label for="pregnantDue">Expected due date</label>
+            <input type="date" id="pregnantDue">
+            <label id="pregnantProofLabel">Proof of pregnancy</label>
+            <div class="rp-actions">
+              <button type="button" class="rp-btn" id="pregnantProofBtn">Choose photo</button>
+            </div>
+            <input type="file" id="pregnantProofInput" accept="image/*" hidden>
+            <img class="pr-proof-prev" id="pregnantProofPrev" alt="Proof of pregnancy preview">
+            <div class="rp-err" id="pregnantErr"></div>
+            <span class="pr-note">Only barangay staff can see this. Priority ends on your due date.</span>
+          </div>
+        </div>
       </div>
       </div>
       <div class="modal-btn-row">

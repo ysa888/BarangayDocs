@@ -835,6 +835,58 @@
       letter-spacing: 0;
     }
 
+
+    /* =============================================
+       PRIORITY SECTORS (PWD / Senior Citizen), optional
+       ============================================= */
+    .sector-section {
+      border: 2px solid var(--border);
+      border-left: 5px solid var(--primary-light);
+      border-radius: 13px;
+      padding: 16px 16px 18px;
+      margin-bottom: 18px;
+      background: #FBFCFE;
+    }
+
+    .sector-item + .sector-item { margin-top: 14px; }
+
+    .sector-check {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--text-main);
+      line-height: 1.4;
+    }
+
+    .sector-check input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      margin-top: 1px;
+      accent-color: var(--primary);
+    }
+
+    .sector-body { display: none; margin-top: 12px; }
+    .sector-body.show { display: block; }
+    .sector-body .field { margin-bottom: 0; }
+
+    .sector-warn {
+      display: none;
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #F5D78A;
+      background: #FFF8E1;
+      color: #7A5B00;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.55;
+    }
+    .sector-warn.show { display: block; }
+
     .cam-stage.doc-mode video { transform: none; }
     .cam-stage.doc-mode .cam-guide { display: none; }
 
@@ -1732,6 +1784,112 @@
             </div>
           </div>
         </div>
+        </div>
+
+        <!-- =============================================
+             PRIORITY SECTORS (optional)
+             Proof is required for each sector declared.
+             Staff verify it later; nothing is auto-approved.
+             ============================================= -->
+        <div class="sector-section" id="sector-section">
+          <div class="consent-note">
+            <strong>Priority Sector (optional).</strong> If you are a Person with Disability (PWD) or a Senior Citizen,
+            you may declare it here and upload proof. Barangay staff will review it. Your proof is seen only by
+            authorized barangay staff.
+          </div>
+
+          <div class="sector-item">
+            <label class="sector-check" for="sector-pwd">
+              <input type="checkbox" id="sector-pwd">
+              <span>I am a Person with Disability (PWD)</span>
+            </label>
+
+            <div class="sector-body" id="pwd-body">
+              <div class="field">
+                <label>PWD ID or Certificate <span class="req-tag">(required)</span></label>
+
+                <div class="face-box" id="pwd-box">
+                  <span class="material-symbols-outlined id-upload-icon" aria-hidden="true">upload_file</span>
+                  <div class="id-upload-title">Add your PWD ID or certificate</div>
+                  <div class="id-upload-hint">JPG, PNG, WEBP &bull; Max 5MB</div>
+
+                  <div class="face-actions">
+                    <button type="button" class="face-btn primary" id="pwd-camera-btn">
+                      <span class="material-symbols-outlined" aria-hidden="true">photo_camera</span>
+                      Take a Picture
+                    </button>
+                    <button type="button" class="face-btn" id="pwd-upload-btn">
+                      <span class="material-symbols-outlined" aria-hidden="true">upload</span>
+                      Upload Photo
+                    </button>
+                  </div>
+                  <input type="file" id="pwd-file" accept="image/*" hidden>
+
+                  <div class="face-tips">
+                    Accepted: PWD ID or PWD certificate<br>
+                    Make sure the name and ID details are readable.
+                  </div>
+                </div>
+
+                <div class="id-preview-area" id="pwd-preview-area">
+                  <img id="pwd-preview-img" src="" alt="PWD Proof Preview">
+                  <div class="id-preview-info">
+                    <span class="ok-line"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span><span id="pwd-file-name"></span></span>
+                    <button class="id-remove-btn" id="pwd-remove-btn" type="button"><span class="material-symbols-outlined" aria-hidden="true">close</span> Remove</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sector-item">
+            <label class="sector-check" for="sector-senior">
+              <input type="checkbox" id="sector-senior">
+              <span>I am a Senior Citizen (60 years old and above)</span>
+            </label>
+
+            <div class="sector-body" id="senior-body">
+              <div class="field">
+                <label>Senior Citizen ID <span class="req-tag">(required)</span></label>
+
+                <div class="face-box" id="senior-box">
+                  <span class="material-symbols-outlined id-upload-icon" aria-hidden="true">upload_file</span>
+                  <div class="id-upload-title">Add your Senior Citizen ID</div>
+                  <div class="id-upload-hint">JPG, PNG, WEBP &bull; Max 5MB</div>
+
+                  <div class="face-actions">
+                    <button type="button" class="face-btn primary" id="senior-camera-btn">
+                      <span class="material-symbols-outlined" aria-hidden="true">photo_camera</span>
+                      Take a Picture
+                    </button>
+                    <button type="button" class="face-btn" id="senior-upload-btn">
+                      <span class="material-symbols-outlined" aria-hidden="true">upload</span>
+                      Upload Photo
+                    </button>
+                  </div>
+                  <input type="file" id="senior-file" accept="image/*" hidden>
+
+                  <div class="face-tips">
+                    Accepted: Senior Citizen ID<br>
+                    Make sure the name and ID details are readable.
+                  </div>
+                </div>
+
+                <div class="id-preview-area" id="senior-preview-area">
+                  <img id="senior-preview-img" src="" alt="Senior Citizen Proof Preview">
+                  <div class="id-preview-info">
+                    <span class="ok-line"><span class="material-symbols-outlined" aria-hidden="true">check_circle</span><span id="senior-file-name"></span></span>
+                    <button class="id-remove-btn" id="senior-remove-btn" type="button"><span class="material-symbols-outlined" aria-hidden="true">close</span> Remove</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sector-warn" id="senior-warn" role="alert">
+                The date of birth you entered makes you younger than 60. Please check your date of birth.
+                You can still continue, but staff will review your proof and may deny it if it does not match.
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="btn-row">

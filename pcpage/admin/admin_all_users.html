@@ -154,6 +154,16 @@
     .lightbox.open { display: flex; }
     .lightbox img { max-width: 100%; max-height: 100%; border-radius: 12px; background: #fff; }
 
+    /* Priority sectors (PWD / Senior) */
+    .sector-badges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+    .badge.sector { font-size: 9px; padding: 2px 8px; }
+    .valid-id-section label .badge { margin-left: 6px; vertical-align: middle; }
+    .sector-meta { font-size: 12px; font-weight: 700; color: var(--text-sub); margin-top: 8px; }
+    .sector-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+    .sector-actions:empty { display: none; }
+    .sector-confirm-msg { font-size: 12px; font-weight: 700; color: var(--red-text); }
+    .sector-actions button:disabled { opacity: 0.55; cursor: not-allowed; }
+
     @media (max-width: 900px) { .col-contact, .col-brgy { display: none; } }
     @media (max-width: 640px) { .sidebar { transform: translateX(calc(-1 * var(--sidebar-w))); } .sidebar.open { transform: translateX(0); } .main { margin-left: 0; } }
   </style>
@@ -275,6 +285,13 @@
         <option value="rejected">Rejected</option>
         <option value="pending">Pending</option>
       </select>
+      <select class="filter-select" id="sector-filter">
+        <option value="all">All Sectors</option>
+        <option value="pwd">PWD (verified)</option>
+        <option value="senior">Senior (verified)</option>
+        <option value="pending">Sector pending</option>
+        <option value="none">No sector</option>
+      </select>
     </div>
     <div class="table-card">
       <div class="table-head-row">
@@ -359,6 +376,33 @@
       <a id="modal-open-face-btn" href="#" target="_blank" class="btn-open-id" style="display:none;">
         Open Full Image
       </a>
+    </div>
+  </div>
+</div>
+<!-- Priority sectors (PWD / Senior) -->
+<div class="valid-id-section" id="modal-sector-section" style="display:none;">
+  <div class="verify-pair">
+    <div class="verify-col" id="modal-pwd-block" style="display:none;">
+      <label>PWD Proof <span class="badge" id="modal-pwd-badge"></span></label>
+      <div class="valid-id-img-wrap" id="modal-pwd-wrap">
+        <div class="valid-id-no-img">No proof uploaded</div>
+      </div>
+      <a id="modal-open-pwd-btn" href="#" target="_blank" class="btn-open-id" style="display:none;">
+        Open Full Image
+      </a>
+      <p class="sector-meta" id="modal-pwd-meta"></p>
+      <div class="sector-actions" id="modal-pwd-actions"></div>
+    </div>
+    <div class="verify-col" id="modal-senior-block" style="display:none;">
+      <label>Senior Proof <span class="badge" id="modal-senior-badge"></span></label>
+      <div class="valid-id-img-wrap" id="modal-senior-wrap">
+        <div class="valid-id-no-img">No proof uploaded</div>
+      </div>
+      <a id="modal-open-senior-btn" href="#" target="_blank" class="btn-open-id" style="display:none;">
+        Open Full Image
+      </a>
+      <p class="sector-meta" id="modal-senior-meta"></p>
+      <div class="sector-actions" id="modal-senior-actions"></div>
     </div>
   </div>
 </div>

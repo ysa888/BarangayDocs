@@ -5,6 +5,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/12.12.1/fireba
 import { getAnalytics, isSupported as analyticsSupported } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-analytics.js";
 import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendEmailVerification, deleteUser } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-auth.js";
 import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
+import { checkFace, preloadFaceCheck, FACE_CHECK_MESSAGES } from "./facecheck.js";
 
 // =============================================
 // Firebase Config & Init
@@ -374,6 +375,7 @@ if (isRegisterPage) {
         });
 
         currentStep = step;
+        if (step === 2) updateSeniorWarning();   // priority sectors: re-check age vs. declared Senior
     }
 
     function showSuccess() {
@@ -524,6 +526,35 @@ if (isRegisterPage) {
     const camMsg         = el('cam-msg');
     const camCaptureBtn  = el('cam-capture');
 
+    let faceCheckResult = null;   // 'passed' | 'skipped' for the accepted face photo
+    let faceSeq = 0;              // changes on a new pick or remove, so a late check result is ignored
+    let faceNextHtml = null;      // Next button label while a check is running
+
+    function faceBusy(busy) {
+        const next = el('step2-next');
+        if (busy) {
+            if (faceNextHtml === null) faceNextHtml = next.innerHTML;
+            next.disabled = true;
+            next.textContent = 'Checking face photo...';
+        } else if (faceNextHtml !== null) {
+            next.disabled = false;
+            next.innerHTML = faceNextHtml;
+            faceNextHtml = null;
+        }
+    }
+
+    // Accepts the photo only if it shows exactly one face (or the check cannot run)
+    async function acceptFace(file) {
+        const seq = ++faceSeq;
+        faceBusy(true);
+        const result = await checkFace(file);
+        if (seq !== faceSeq) return;
+        faceBusy(false);
+        if (FACE_CHECK_MESSAGES[result]) return bdAlert(FACE_CHECK_MESSAGES[result], 'Face Photo');
+        faceCheckResult = result;
+        setFace(file);
+    }
+
     function setFace(file) {
         fieldOf('face-box')?.classList.remove('has-error');
         if (facePreviewImg.src.startsWith('blob:')) URL.revokeObjectURL(facePreviewImg.src);
@@ -535,6 +566,9 @@ if (isRegisterPage) {
     }
 
     function clearFace() {
+        faceSeq++;
+        faceBusy(false);
+        faceCheckResult = null;
         if (facePreviewImg.src.startsWith('blob:')) URL.revokeObjectURL(facePreviewImg.src);
         faceFile = null;
         faceFileInput.value = '';
@@ -545,14 +579,14 @@ if (isRegisterPage) {
     }
 
     // Upload a picture
-    el('face-upload-btn').addEventListener('click', () => faceFileInput.click());
+    el('face-upload-btn').addEventListener('click', () => { preloadFaceCheck(); faceFileInput.click(); });
 
     faceFileInput.addEventListener('change', async (e) => {
         const picked = e.target.files[0];
         if (!picked) return;
         const file = await acceptImage(picked, 'Face photo');
         faceFileInput.value = '';
-        if (file) setFace(file);
+        if (file) acceptFace(file);
     });
 
     el('face-remove-btn').addEventListener('click', clearFace);
@@ -598,6 +632,92 @@ if (isRegisterPage) {
 
     el('consent-remove-btn').addEventListener('click', clearConsent);
 
+    // ------------------------------------------
+    // Step 2 - Priority Sectors (PWD / Senior Citizen), optional
+    // Each declared sector needs a proof image. Staff verify it later.
+    // ------------------------------------------
+    const SENIOR_MIN_AGE = 60;
+
+    // Whole years from a yyyy-mm-dd date (parsed by hand so time zones cannot shift the day)
+    function ageFromBirthday(iso, today = new Date()) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+        if (!m) return null;
+        const month = +m[2], day = +m[3];
+        let age = today.getFullYear() - (+m[1]);
+        const tm = today.getMonth() + 1, td = today.getDate();
+        if (tm < month || (tm === month && td < day)) age--;
+        return age;
+    }
+
+    // Warning only. It never blocks, and being 60+ never auto-declares anything.
+    function updateSeniorWarning() {
+        const age = ageFromBirthday(el('birthday').value);
+        const show = el('sector-senior').checked && age !== null && age < SENIOR_MIN_AGE;
+        el('senior-warn').classList.toggle('show', show);
+    }
+
+    function makeSectorPicker(key, label) {
+        const check   = el('sector-' + key);
+        const body    = el(key + '-body');
+        const box     = el(key + '-box');
+        const preview = el(key + '-preview-area');
+        const img     = el(key + '-preview-img');
+        const nameLbl = el(key + '-file-name');
+        const input   = el(key + '-file');
+
+        const picker = {
+            file: null,
+            isChecked: () => check.checked,
+
+            set(file) {
+                fieldOf(key + '-file')?.classList.remove('has-error');
+                if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+                picker.file = file;
+                img.src = URL.createObjectURL(file);
+                nameLbl.textContent = file.name;
+                preview.style.display = 'block';
+                box.classList.add('has-file');
+            },
+
+            clear() {
+                if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+                picker.file = null;
+                input.value = '';
+                img.src = '';
+                nameLbl.textContent = '';
+                preview.style.display = 'none';
+                box.classList.remove('has-file');
+            }
+        };
+
+        check.addEventListener('change', () => {
+            body.classList.toggle('show', check.checked);
+            if (!check.checked) picker.clear();        // do not upload proof for an undeclared sector
+            fieldOf(key + '-file')?.classList.remove('has-error');
+            updateSeniorWarning();
+        });
+
+        el(key + '-upload-btn').addEventListener('click', () => input.click());
+
+        input.addEventListener('change', async (e) => {
+            const picked = e.target.files[0];
+            if (!picked) return;
+            const file = await acceptImage(picked, label);
+            input.value = '';
+            if (file) picker.set(file);
+        });
+
+        el(key + '-remove-btn').addEventListener('click', picker.clear);
+        el(key + '-camera-btn').addEventListener('click', () => openCamera(key));
+
+        return picker;
+    }
+
+    const pwdSector    = makeSectorPicker('pwd', 'PWD proof');
+    const seniorSector = makeSectorPicker('senior', 'Senior Citizen ID');
+
+    el('birthday').addEventListener('change', updateSeniorWarning);
+
     // Live camera
     function stopCamera() {
         if (camStream) {
@@ -615,14 +735,23 @@ if (isRegisterPage) {
 
     async function openCamera(target = 'face') {
         camTarget = target;
-        const forConsent = target === 'consent';
+        if (target === 'face') preloadFaceCheck();
+        const forConsent = target !== 'face';   // consent letter, PWD proof and Senior ID are documents
 
-        el('cam-title').textContent = forConsent ? 'Take a Picture of the Consent' : 'Take a Face Photo';
+        const camTitles = {
+            face:   'Take a Face Photo',
+            consent:'Take a Picture of the Consent',
+            pwd:    'Take a Picture of the PWD ID',
+            senior: 'Take a Picture of the Senior Citizen ID'
+        };
+        el('cam-title').textContent = camTitles[target] || camTitles.face;
         el('cam-stage').classList.toggle('doc-mode', forConsent);
 
         camMsg.className = 'cam-msg';
         camMsg.textContent = forConsent
-            ? 'Allow camera access, then hold the letter flat so all of it is visible and readable.'
+            ? (target === 'consent'
+                ? 'Allow camera access, then hold the letter flat so all of it is visible and readable.'
+                : 'Allow camera access, then hold the ID or certificate flat so all of it is visible and readable.')
             : 'Allow camera access, then center your face inside the outline.';
         camCaptureBtn.disabled = true;
 
@@ -668,8 +797,12 @@ if (isRegisterPage) {
             if (!blob) return bdAlert('Could not capture the photo. Please try again.');
             if (target === 'consent') {
                 setConsent(new File([blob], `consent-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+            } else if (target === 'pwd') {
+                pwdSector.set(new File([blob], `pwd-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+            } else if (target === 'senior') {
+                seniorSector.set(new File([blob], `senior-${Date.now()}.jpg`, { type: 'image/jpeg' }));
             } else {
-                setFace(new File([blob], `face-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+                acceptFace(new File([blob], `face-${Date.now()}.jpg`, { type: 'image/jpeg' }));
             }
             closeCamera();
         }, 'image/jpeg', 0.9);
@@ -705,6 +838,8 @@ if (isRegisterPage) {
         }
 
         if (!faceFile) missing.push('face-file');
+        if (pwdSector.isChecked() && !pwdSector.file)       missing.push('pwd-file');
+        if (seniorSector.isChecked() && !seniorSector.file) missing.push('senior-file');
 
         if (missing.length) return failValidation(missing, REQUIRED_MSG);
 
@@ -881,6 +1016,17 @@ if (isRegisterPage) {
             return nextStep(2);
         }
 
+        if (pwdSector.isChecked() && !pwdSector.file) {
+            bdAlert('PWD proof is missing. Please go back to Step 2 and upload it, or uncheck the PWD option.', 'Missing Information');
+            return nextStep(2);
+        }
+        if (seniorSector.isChecked() && !seniorSector.file) {
+            bdAlert('Senior Citizen ID is missing. Please go back to Step 2 and upload it, or uncheck the Senior Citizen option.', 'Missing Information');
+            return nextStep(2);
+        }
+        const declaredPwd    = pwdSector.isChecked() && !!pwdSector.file;
+        const declaredSenior = seniorSector.isChecked() && !!seniorSector.file;
+
         // Collect all fields from previous steps
         const firstName      = el('first-name').value.trim();
         const lastName       = el('last-name').value.trim();
@@ -917,6 +1063,20 @@ if (isRegisterPage) {
 
             // Step 1b: Upload face photo to Cloudinary
             const { url: faceUrl, publicId: facePublicId } = await uploadToCloudinary(faceFile, 'barangaydocs/face_photos');
+
+            // Step 1c: Upload priority sector proofs (only for sectors the person declared)
+            let pwdProofUrl = '';
+            let pwdProofPublicId = '';
+            let seniorProofUrl = '';
+            let seniorProofPublicId = '';
+            if (declaredPwd) {
+                submitBtn.textContent = 'Uploading PWD proof...';
+                ({ url: pwdProofUrl, publicId: pwdProofPublicId } = await uploadToCloudinary(pwdSector.file, 'barangaydocs/sector_proofs/pwd'));
+            }
+            if (declaredSenior) {
+                submitBtn.textContent = 'Uploading Senior Citizen ID...';
+                ({ url: seniorProofUrl, publicId: seniorProofPublicId } = await uploadToCloudinary(seniorSector.file, 'barangaydocs/sector_proofs/senior'));
+            }
 
             submitBtn.textContent = 'Creating account...';
 
@@ -984,6 +1144,13 @@ if (isRegisterPage) {
                 validIdPublicId,   // ← Cloudinary public ID (for future management)
                 faceUrl,           // ← Cloudinary face photo URL (admin compares with ID)
                 facePublicId,      // ← Cloudinary public ID of the face photo
+                faceCheck:       faceCheckResult,   // 'passed' or 'skipped'
+                pwdStatus:           declaredPwd ? 'pending' : 'none',      // staff verify later; never auto-verified
+                pwdProofUrl,                                                // '' if not declared
+                pwdProofPublicId,
+                seniorStatus:        declaredSenior ? 'pending' : 'none',   // staff verify later; never auto-verified
+                seniorProofUrl,                                             // '' if not declared
+                seniorProofPublicId,
                 status:          'pending',
                 role:            'resident',
                 createdAt:       new Date().toISOString()

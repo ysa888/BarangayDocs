@@ -661,6 +661,18 @@
     .modal-top-info .badge.nonres { margin-left: 6px; }
     #modal-consent-wrap img { max-height: 320px; }
 
+    /* Priority sectors (PWD / Senior Citizen) */
+    .sector-none { font-size: 12px; color: var(--text-light); font-weight: 700; }
+    .sector-block + .sector-block { margin-top: 18px; padding-top: 16px; border-top: 1.5px dashed var(--border); }
+    .sector-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+    .sector-title { font-size: 12px; font-weight: 800; color: var(--text-main); }
+    .sector-actions { display: none; gap: 8px; margin-top: 12px; }
+    .sector-actions button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .sector-note { display: none; margin-top: 10px; padding: 9px 12px; border-radius: 10px; border: 1px solid #F5D78A; background: #FFF8E1; color: #7A5B00; font-size: 12px; font-weight: 700; line-height: 1.5; }
+    .sector-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+    .sector-badges:empty { display: none; }
+    .sector-badge { font-size: 9px; padding: 2px 8px; }
+
     /* ID + Face side-by-side verification */
     .verify-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
     .verify-col { min-width: 0; }
@@ -896,6 +908,43 @@
   <a id="modal-open-consent-btn" href="#" target="_blank" class="btn-open-id" style="display:none;">
     Open Full Image
   </a>
+</div>
+<div class="valid-id-section" id="modal-sector-section">
+  <label>Priority Sectors</label>
+  <div class="sector-none" id="modal-sector-none">No priority sector declared</div>
+  <div class="sector-block" id="modal-pwd-block" style="display:none;">
+    <div class="sector-head">
+      <span class="sector-title">PWD Proof Submitted</span>
+      <span class="badge waiting" id="modal-pwd-status">Pending</span>
+    </div>
+    <div class="valid-id-img-wrap" id="modal-pwd-wrap">
+      <div class="valid-id-no-img">No proof uploaded</div>
+    </div>
+    <a id="modal-open-pwd-btn" href="#" target="_blank" class="btn-open-id" style="display:none;">
+      Open Full Image
+    </a>
+    <div class="sector-actions" id="modal-pwd-actions">
+      <button type="button" class="btn-approve" id="modal-pwd-verify">Verify</button>
+      <button type="button" class="btn-reject" id="modal-pwd-deny">Deny</button>
+    </div>
+  </div>
+  <div class="sector-block" id="modal-senior-block" style="display:none;">
+    <div class="sector-head">
+      <span class="sector-title">Senior Citizen ID Submitted</span>
+      <span class="badge waiting" id="modal-senior-status">Pending</span>
+    </div>
+    <div class="valid-id-img-wrap" id="modal-senior-wrap">
+      <div class="valid-id-no-img">No proof uploaded</div>
+    </div>
+    <a id="modal-open-senior-btn" href="#" target="_blank" class="btn-open-id" style="display:none;">
+      Open Full Image
+    </a>
+    <div class="sector-note" id="modal-senior-warn"></div>
+    <div class="sector-actions" id="modal-senior-actions">
+      <button type="button" class="btn-approve" id="modal-senior-verify">Verify</button>
+      <button type="button" class="btn-reject" id="modal-senior-deny">Deny</button>
+    </div>
+  </div>
 </div>
 <div class="lightbox" id="lightbox"><img id="lightbox-img" src="" alt="Enlarged photo"></div>
       </div>

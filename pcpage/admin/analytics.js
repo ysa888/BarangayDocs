@@ -29,7 +29,9 @@ const KEYS = {
     age:     ['age'],
     civil:   ['civilStatus', 'civil_status', 'maritalStatus'],
     decided: ['updatedAt', 'reviewedAt', 'processedAt'],
-    name:    ['fullName', 'name', 'residentName']
+    name:    ['fullName', 'name', 'residentName'],
+    psector: ['prioritySector'],
+    pstatus: ['priorityStatus']
 };
 const first = (obj, list) => { for (const k of list) if (obj?.[k] != null && obj[k] !== '') return obj[k]; return null; };
 
@@ -38,6 +40,9 @@ const P  = ['#1B3A6B', '#2A5298', '#4FC3F7', '#7E57C2', '#26A69A', '#FFC107', '#
 const ST = ['Submitted', 'Processing', 'Approved', 'Ready', 'Released', 'Rejected'];
 const STC = ['#FFC107', '#4FC3F7', '#2A5298', '#26A69A', '#28A745', '#DC3545'];
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const SEC  = ['PWD', 'Senior', 'Pregnant', 'Regular'];
+const SECC = ['#7E57C2', '#26A69A', '#FF8A65', '#9AA5BC'];
+const SECMAP = { pwd: 'PWD', senior: 'Senior', pregnant: 'Pregnant' };
 const grp = (s) => s === 'Rejected' ? 'rejected' : ['Approved', 'Ready', 'Released'].includes(s) ? 'accepted' : 'pending';
 const cap = (s) => s ? String(s).trim().toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : 'Unknown';
 const toD = (v) => !v ? null : v.toDate ? v.toDate() : new Date(v);
@@ -51,7 +56,7 @@ function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.
 Chart.defaults.font.family = "'Nunito',sans-serif";
 Chart.defaults.color = '#6B7A99';
 Chart.register({ id: 'emptyMsg', afterDraw(ch) {   // "no data" text for the AI charts
-    if (!ch.canvas.id.startsWith('cAi') || !ch.chartArea) return;
+    if (!(ch.canvas.id.startsWith('cAi') || ch.canvas.id.startsWith('cSec')) || !ch.chartArea) return;
     if (ch.data.datasets.some(d => (d.data || []).some(v => +v > 0))) return;
     const { ctx, chartArea: a } = ch;
     ctx.save(); ctx.fillStyle = '#9AA5BC'; ctx.font = "700 13px Nunito, sans-serif"; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -82,10 +87,15 @@ function build() {
         const birth = toD(first(r, KEYS.birth) ?? first(u, KEYS.birth));
         const rawAge = first(r, KEYS.age) ?? first(u, KEYS.age);
         const age = birth ? Math.floor((created - birth) / 31557600000) : (rawAge != null ? +rawAge : null);
+        const claim = SECMAP[String(first(r, KEYS.psector) || '').trim().toLowerCase()] || null;
+        const ps = String(first(r, KEYS.pstatus) || '').trim().toLowerCase();
+        const denied = !!claim && ps === 'denied';
         return { id: r.referenceNo || r.id, doc: r.documentType || 'Unknown', st, created,
             gender: cap(first(r, KEYS.gender) ?? first(u, KEYS.gender)), civil: cap(first(r, KEYS.civil) ?? first(u, KEYS.civil)),
             age: age > 0 && age < 120 ? age : null,
-            decided: grp(st) === 'pending' ? null : toD(first(r, KEYS.decided)) };
+            decided: grp(st) === 'pending' ? null : toD(first(r, KEYS.decided)),
+            /* a denied claim did not get priority: it counts as Regular and is tallied in `claim` */
+            sector: claim && !denied ? claim : 'Regular', claim: denied ? claim : null, pstat: claim ? (ps || 'declared') : '' };
     }).filter(Boolean);
     const miss = (f) => ALL.filter(f).length;
     const mg = miss(r => r.gender === 'Unknown'), mc = miss(r => r.civil === 'Unknown'), ma = miss(r => r.age == null);
@@ -177,9 +187,9 @@ function openPop(id, idx) {
     if (idx >= 0) o.pick = labels[idx] + ' \u2014 ' + dsets.map((d, i) => (single ? '' : cols[i] + ': ') + d.data[idx]).join(' \u2022 ') +
         (single ? ' (' + pct(+dsets[0].data[idx] || 0, total) + '%)' : '');
     if (key && idx >= 0) {
-        const v = labels[idx], on = key === 'doc' ? $('doc').value === v : S[key] === v;
+        const v = labels[idx], sel = key === 'doc' || key === 'sector', on = sel ? $(key).value === v : S[key] === v;
         o.action = { label: on ? 'Clear filter' : 'Filter page by ' + v, run: () => {
-            if (key === 'doc') $('doc').value = on ? 'all' : v; else S[key] = on ? null : v;
+            if (sel) $(key).value = on ? 'all' : v; else S[key] = on ? null : v;
             closePop(); render();
         } };
     }
@@ -199,8 +209,8 @@ const popDonut = (labels, data, colors) => labels.length ? { type: 'doughnut', d
 
 function render() {
     syncDocOptions();
-    const p = +$('period').value, d = $('doc').value, now = Date.now();
-    const R = ALL.filter(r => (!p || now - r.created < p * 864e5) && (d === 'all' || r.doc === d) &&
+    const p = +$('period').value, d = $('doc').value, sf = $('sector').value, now = Date.now();
+    const R = ALL.filter(r => (!p || now - r.created < p * 864e5) && (d === 'all' || r.doc === d) && (sf === 'all' || r.sector === sf) &&
         (!S.gender || r.gender === S.gender) && (!S.civil || r.civil === S.civil) && (!S.st || r.st === S.st));
     CUR = R;
     const nb = $('demo');
@@ -290,6 +300,8 @@ function render() {
         st.appendChild(el('div', 'sr', 'No age data for this selection'));
     }
 
+    const secX = renderSectors(R);
+
     /* insights (each chip opens the table behind it) */
     const I = [];
     const rr = dl.map(n => { const x = R.filter(r => r.doc === n && grp(r.st) !== 'pending'); return [n, pct(x.filter(r => r.st === 'Rejected').length, x.length), x.length]; }).filter(x => x[2] >= 10).sort((a, b) => b[1] - a[1]);
@@ -306,8 +318,61 @@ function render() {
         { title: 'Requests by month', sub: 'Busiest months first', head: ['Month', 'Requests', 'Share'], rows: share(mt), hl: 0 }]);
     if (gc.length && gc[0][0] !== 'Unknown') I.push([`${gc[0][0]} residents file ${pct(gc[0][1], R.length)}% of requests`,
         { title: 'Requests by gender', sub: 'Share of requests by resident gender', head: ['Gender', 'Requests', 'Share'], rows: share(gc), hl: 0 }]);
+    if (secX && secX.pri) I.push([`Priority sectors file ${pct(secX.pri, R.length)}% of requests (${secX.pri} of ${R.length})`, secX.cfg]);
     const ins = $('ins'); ins.innerHTML = ''; I.forEach(([t, cfg]) => { const c = el('span', '', t); clickable(c, cfg); ins.appendChild(c); });
     renderAI();
+}
+
+/* ---------- Priority sectors (PWD / Senior / Pregnant vs Regular) ----------
+   A claim counts in its sector when it is verified or still waiting for review. A denied claim did not get
+   priority, so it counts as Regular and is tallied separately as "Claims denied". */
+const SEC_HEAD = ['Sector', 'Requests', 'Share', 'Decided', 'Avg. days'];
+let SECV = null;   // latest sector popup data, read by the chart callbacks (mk() keeps the first options it was given)
+function sectorStats(R) {
+    const by = {}; SEC.forEach(s => by[s] = R.filter(r => r.sector === s));
+    const tm = SEC.map(s => by[s].filter(r => r.decided).map(r => (r.decided - r.created) / 864e5).filter(t => t >= 0));
+    const av = tm.map(t => t.length ? t.reduce((a, b) => a + b, 0) / t.length : null);
+    const denied = R.filter(r => r.claim), pri = R.length - by.Regular.length;
+    const rows = SEC.map((s, i) => [s, by[s].length, pct(by[s].length, R.length) + '%', tm[i].length, av[i] == null ? null : av[i].toFixed(1)]);
+    return { by, tm, av, denied, pri, rows };
+}
+function renderSectors(R) {
+    if (!$('sKpis')) return null;
+    const X = sectorStats(R), { by, tm, av, denied, pri } = X;
+    const statusCfg = (title, a) => { const m = tally(a, r => r.st), ks = ST.filter(s => m.get(s));
+        return { title, sub: 'Requests by status for the current filters', head: ['Status', 'Requests', 'Share'],
+            rows: ks.map(s => [s, m.get(s), pct(m.get(s), a.length) + '%']), chart: popDonut(ks, ks.map(s => m.get(s)), ks.map(s => STC[ST.indexOf(s)])) }; };
+    const priCfg = { title: 'Priority requests', sub: 'Verified or awaiting review. A denied claim counts as Regular', head: SEC_HEAD, rows: X.rows, hl: [0, 1, 2],
+        chart: popDonut(SEC, SEC.map(s => by[s].length), SECC) };
+    const pv = by.Pregnant.filter(r => r.pstat === 'verified').length, pw = by.Pregnant.length - pv;
+    const pn = denied.filter(r => r.claim === 'Pregnant').length, pt = pv + pw + pn;
+    const pregCfg = { title: 'Pregnant requests', sub: 'Proof review of pregnancy claims. A denied claim counts as Regular', head: ['Proof review', 'Requests', 'Share of claims'],
+        rows: pt ? [['Verified', pv, pct(pv, pt) + '%'], ['Awaiting review', pw, pct(pw, pt) + '%'], ['Denied (counted as Regular)', pn, pct(pn, pt) + '%']] : [],
+        chart: pt ? popBar(['Verified', 'Awaiting review', 'Denied'], [{ label: 'Pregnancy claims', data: [pv, pw, pn], backgroundColor: ['#28A745', '#FFC107', '#DC3545'], borderRadius: 6 }]) : null };
+    const dn = SEC.slice(0, 3).map(s => [s, denied.filter(r => r.claim === s).length]).filter(r => r[1]);
+    const denCfg = { title: 'Claims denied', sub: 'Priority claims whose proof was not accepted. They are counted as Regular', head: ['Sector', 'Denied claims'], rows: dn,
+        chart: popBar(dn.map(r => r[0]), [{ label: 'Denied claims', data: dn.map(r => r[1]), backgroundColor: '#DC3545', borderRadius: 6 }]) };
+    const avData = av.map(v => v == null ? null : +v.toFixed(1));
+    const timeCfg = { title: 'Average processing time by sector', sub: 'Days from request to decision. Regular is the baseline', head: ['Sector', 'Avg. days', 'Decided requests', 'Requests'],
+        rows: SEC.map((s, i) => [s, av[i] == null ? null : av[i].toFixed(1), tm[i].length, by[s].length]),
+        chart: popBar(SEC, [{ label: 'Avg. days', data: avData, backgroundColor: SECC, borderRadius: 6 }], {}, false) };
+    SECV = { timeCfg, tm };
+
+    const kp = $('sKpis'); kp.innerHTML = '';
+    [['Priority requests', pri + ' (' + pct(pri, R.length) + '%)', '', priCfg],
+     ['PWD', by.PWD.length, '', statusCfg('PWD requests', by.PWD)],
+     ['Senior', by.Senior.length, '', statusCfg('Senior requests', by.Senior)],
+     ['Pregnant', by.Pregnant.length, '', pregCfg],
+     ['Claims denied', denied.length, denied.length ? 'r' : '', denCfg]].forEach(([l, v, c, cfg]) => {
+        const k = el('div', 'kpi ' + c); k.append(el('small', '', l), el('b', '', v)); clickable(k, cfg); kp.appendChild(k);
+    });
+
+    mk('cSecCount', 'doughnut', { labels: SEC, datasets: [{ data: SEC.map(s => by[s].length), backgroundColor: SECC, borderWidth: 2 }] }, Object.assign({ cutout: '55%' }, leg), 'sector');
+    mk('cSecTime', 'bar', { labels: SEC, datasets: [{ label: 'Avg. days', data: avData, backgroundColor: SECC, borderRadius: 6, maxBarThickness: 48 }] },
+        { onClick: (e, els) => showPop(Object.assign({}, SECV.timeCfg, els.length ? { active: els[0].index, hl: els[0].index } : {})),
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => c.parsed.y + ' days (' + SECV.tm[c.dataIndex].length + ' decided)' } } },
+          scales: { y: { beginAtZero: true } } });
+    return { pri, cfg: priCfg };
 }
 
 /* ---------- AI Assistant section (anonymous: ratings, unanswered, usage, knowledge base) ---------- */
@@ -421,14 +486,110 @@ function renderAI() {
     const ins = $('aiIns'); ins.innerHTML = ''; I.forEach(([t, cfg]) => { const c = el('span', '', t); clickable(c, cfg); ins.appendChild(c); });
 }
 
+/* ---------- Export helpers (CSV, Excel, PDF share the same rows) ---------- */
+const REQ_HEAD = ['Reference', 'Document', 'Status', 'Gender', 'Age', 'Civil status', 'Requested', 'Decided', 'Priority sector', 'Priority status'];
+const reqRow = (r) => [r.id, r.doc, r.st, r.gender, r.age ?? '', r.civil, r.created.toISOString(), r.decided ? r.decided.toISOString() : '',
+    r.claim || (r.sector === 'Regular' ? '' : r.sector), r.pstat];
+const csvq = (a) => a.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(',');
+function csvSectorBlock() {
+    const X = sectorStats(CUR);
+    return ['', '', 'Priority sectors (current filters),', csvq(SEC_HEAD), ...X.rows.map(csvq), csvq(['Claims denied (counted as Regular)', X.denied.length])].join('\n');
+}
+
 window.exportCSV = function () {
-    const h = 'Reference,Document,Status,Gender,Age,Civil status,Requested,Decided\n';
-    const b = CUR.map(r => [r.id, r.doc, r.st, r.gender, r.age ?? '', r.civil, r.created.toISOString(), r.decided ? r.decided.toISOString() : '']
+    const h = REQ_HEAD.join(',') + '\n';
+    const b = CUR.map(r => reqRow(r)
         .map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
     const aiRows = AIS ? '\n\nAI Assistant (selected period),\n' + AIS.map(([k, v]) => `"${k}","${v}"`).join('\n') : '';
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([h + b + aiRows], { type: 'text/csv' })); a.download = 'barangaydocs-analytics.csv'; a.click();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([h + b + aiRows + csvSectorBlock()], { type: 'text/csv' })); a.download = 'barangaydocs-analytics.csv'; a.click();
     const t = $('toast'); t.textContent = 'CSV exported'; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2000);
 };
+
+/* ---------- Excel and PDF export (libraries are loaded only when needed) ---------- */
+const XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+const JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+const AUTOTABLE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js';
+const libs = {};
+function loadLib(url, ready) {
+    if (ready()) return Promise.resolve();
+    if (!libs[url]) libs[url] = new Promise((res, rej) => {
+        const s = document.createElement('script'); s.src = url;
+        s.onload = () => ready() ? res() : rej(new Error('Library did not start: ' + url));
+        s.onerror = () => rej(new Error('Could not load ' + url));
+        document.head.appendChild(s);
+    }).catch((err) => { delete libs[url]; throw err; });
+    return libs[url];
+}
+function notify(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2400); }
+let exporting = false;
+async function runExport(kind, fn) {
+    if (exporting) return;
+    exporting = true;
+    try { await fn(); }
+    catch (err) { console.error('Export failed:', kind, err); notify('Could not export ' + kind + '. Check your connection and try again.'); }
+    finally { exporting = false; }
+}
+function filterLines() {
+    const sel = (id) => { const s = $(id); return s.selectedOptions && s.selectedOptions[0] ? s.selectedOptions[0].textContent : s.value; };
+    return [['Period', sel('period')], ['Document', sel('doc')], ['Sector', sel('sector')], ['Gender', S.gender || 'All'], ['Civil status', S.civil || 'All'], ['Status', S.st || 'All']];
+}
+function reportData() {
+    const R = CUR, X = sectorStats(R), stc = tally(R, r => r.st), dc = top(tally(R, r => r.doc));
+    const acc = R.filter(r => grp(r.st) === 'accepted').length, rej = R.filter(r => r.st === 'Rejected').length, dec = acc + rej;
+    const t = R.filter(r => r.decided).map(r => (r.decided - r.created) / 864e5).filter(x => x >= 0);
+    return {
+        generated: new Date().toLocaleString('en-PH'), filters: filterLines(),
+        kpis: [['Total requests', R.length], ['Accepted', acc], ['Rejected', rej], ['Pending', R.length - dec], ['Acceptance rate (%)', dec ? pct(acc, dec) : ''],
+               ['Avg. processing time (days)', t.length ? (t.reduce((a, b) => a + b, 0) / t.length).toFixed(1) : '']],
+        status: ST.filter(s => stc.get(s)).map(s => [s, stc.get(s), pct(stc.get(s), R.length) + '%']),
+        docs: dc.map(([n, c]) => [n, c, pct(c, R.length) + '%']),
+        sectorHead: SEC_HEAD, sectors: X.rows, denied: [['Claims denied (counted as Regular)', X.denied.length]],
+        ai: AIS || []
+    };
+}
+window.exportExcel = () => runExport('Excel', async () => {
+    await loadLib(XLSX_URL, () => window.XLSX);
+    const D = reportData(), wb = XLSX.utils.book_new();
+    const summary = [['BarangayDocs Analytics Report'], ['Barangay Banicain, Olongapo City'], ['Generated', D.generated], [],
+        ['Filters'], ...D.filters, [], ['Overview'], ...D.kpis, [],
+        ['Requests by status'], ['Status', 'Requests', 'Share'], ...D.status, [],
+        ['Requests by document'], ['Document', 'Requests', 'Share'], ...D.docs, [],
+        ['Priority sectors'], D.sectorHead, ...D.sectors.map(r => r.map(v => v ?? '')), ...D.denied,
+        ...(D.ai.length ? [[], ['AI Assistant (selected period)'], ...D.ai] : [])];
+    const ws1 = XLSX.utils.aoa_to_sheet(summary); ws1['!cols'] = [{ wch: 36 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 12 }];
+    XLSX.utils.book_append_sheet(wb, ws1, 'Summary');
+    const ws2 = XLSX.utils.aoa_to_sheet([REQ_HEAD, ...CUR.map(reqRow)]);
+    ws2['!cols'] = [{ wch: 18 }, { wch: 26 }, { wch: 12 }, { wch: 10 }, { wch: 6 }, { wch: 14 }, { wch: 24 }, { wch: 24 }, { wch: 16 }, { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, ws2, 'Requests');
+    XLSX.writeFile(wb, 'barangaydocs-analytics.xlsx');
+    notify('Excel exported');
+});
+window.exportPDF = () => runExport('PDF', async () => {
+    await loadLib(JSPDF_URL, () => window.jspdf && window.jspdf.jsPDF);
+    await loadLib(AUTOTABLE_URL, () => window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable);
+    const D = reportData(), pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' }), H = pdf.internal.pageSize.getHeight();
+    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(16); pdf.setTextColor(27, 58, 107); pdf.text('BarangayDocs Analytics Report', 14, 16);
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10); pdf.setTextColor(107, 122, 153);
+    pdf.text('Barangay Banicain, Olongapo City', 14, 22); pdf.text('Generated ' + D.generated, 14, 27);
+    let y = 34;
+    const table = (title, head, rows, note) => {
+        if (y > H - 45) { pdf.addPage(); y = 16; }
+        pdf.setFont('helvetica', 'bold'); pdf.setFontSize(11); pdf.setTextColor(27, 58, 107); pdf.text(title, 14, y);
+        pdf.autoTable({ startY: y + 3, head: [head], body: rows.map(r => r.map(v => v ?? '-')), theme: 'striped', styles: { fontSize: 9 },
+            headStyles: { fillColor: [27, 58, 107] }, margin: { left: 14, right: 14 } });
+        y = pdf.lastAutoTable.finalY + 6;
+        if (note) { pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9); pdf.setTextColor(107, 122, 153); pdf.text(note, 14, y); y += 6; }
+        y += 4;
+    };
+    table('Filters', ['Filter', 'Value'], D.filters);
+    table('Overview', ['Measure', 'Value'], D.kpis);
+    table('Requests by status', ['Status', 'Requests', 'Share'], D.status);
+    table('Requests by document', ['Document', 'Requests', 'Share'], D.docs);
+    table('Priority sectors', D.sectorHead, D.sectors, D.denied[0][0] + ': ' + D.denied[0][1]);
+    if (D.ai.length) table('AI Assistant (selected period)', ['Measure', 'Value'], D.ai);
+    pdf.save('barangaydocs-analytics.pdf');
+    notify('PDF exported');
+});
 
 /* ---------- Page shell (same as the other admin pages) ---------- */
 let sidebarOpen = true;
@@ -450,6 +611,7 @@ mobile.addEventListener('change', () => setDrawer(false));
 $('sign-out-btn')?.addEventListener('click', async () => { await signOut(auth); window.location.href = '../barangaydocs_login.html'; });
 $('period').addEventListener('change', render);
 $('doc').addEventListener('change', render);
+$('sector').addEventListener('change', render);
 
 onAuthStateChanged(auth, async (user) => {
     if (!user) { window.location.href = '../barangaydocs_login.html'; return; }

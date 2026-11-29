@@ -158,6 +158,56 @@ function getActionButtons(uid, status) {
 }
 
 // =============================================
+// Priority Sectors (PWD / Senior) - helpers
+// =============================================
+const SECTORS = {
+    pwd:    { label: 'PWD' },
+    senior: { label: 'Senior' }
+};
+const SECTOR_KEYS = Object.keys(SECTORS);
+
+const SECTOR_BADGE = {
+    verified: { cls: 'active',   text: 'Verified' },
+    pending:  { cls: 'waiting',  text: 'Pending'  },
+    denied:   { cls: 'inactive', text: 'Denied'   }
+};
+
+/** 'none' | 'pending' | 'verified' | 'denied' (older residents have no field -> 'none') */
+function sectorStatus(data, key) {
+    return data?.[key + 'Status'] || 'none';
+}
+
+/** Firestore Timestamp or ISO string -> ISO string ('' if empty) */
+function toIso(v) {
+    if (!v) return '';
+    if (typeof v.toDate === 'function') return v.toDate().toISOString();
+    return v;
+}
+
+/** Small badges for the table row: verified and pending only */
+function sectorBadgesHtml(data) {
+    const parts = SECTOR_KEYS.map(key => {
+        const st = sectorStatus(data, key);
+        if (st === 'verified') return `<span class="badge sector active">${SECTORS[key].label}</span>`;
+        if (st === 'pending')  return `<span class="badge sector waiting">${SECTORS[key].label} · pending</span>`;
+        return '';
+    }).filter(Boolean);
+    return parts.length ? `<div class="sector-badges">${parts.join('')}</div>` : '';
+}
+
+function sectorMatch(data, filter) {
+    const p = sectorStatus(data, 'pwd');
+    const s = sectorStatus(data, 'senior');
+    switch (filter) {
+        case 'pwd':     return p === 'verified';
+        case 'senior':  return s === 'verified';
+        case 'pending': return p === 'pending' || s === 'pending';
+        case 'none':    return !['verified', 'pending'].includes(p) && !['verified', 'pending'].includes(s);
+        default:        return true;
+    }
+}
+
+// =============================================
 // Build Row
 // =============================================
 function buildRow(uid, data) {
@@ -175,6 +225,7 @@ function buildRow(uid, data) {
             <div>
                 <h4>${data.firstName} ${data.lastName}</h4>
                 <p>${data.email}</p>
+                ${sectorBadgesHtml(data)}
             </div>
         </div>
         <div class="col-contact"><span>${data.contactNumber || '—'}</span></div>
@@ -314,6 +365,8 @@ function viewUser(uid, data) {
         renderVerifyImage('modal-consent-wrap', 'modal-open-consent-btn', data.consentUrl, 'Landlord consent', 'No landlord consent uploaded');
     }
 
+    renderSectorSection(uid, data);
+
     document.getElementById('user-modal').classList.add('open');
 }
 
@@ -323,6 +376,117 @@ document.getElementById('close-modal').addEventListener('click', () => {
 document.getElementById('user-modal').addEventListener('click', (e) => {
     if (e.target === e.currentTarget) document.getElementById('user-modal').classList.remove('open');
 });
+
+// =============================================
+// Priority Sectors - Info modal + revoke
+// =============================================
+function sectorBtn(text, cls, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    return b;
+}
+
+function renderSectorActions(uid, key) {
+    const box = el(`modal-${key}-actions`);
+    box.replaceChildren();
+    const user = allUsers.find(u => u.uid === uid);
+    if (sectorStatus(user, key) !== 'verified') return;
+
+    const label = SECTORS[key].label;
+    box.appendChild(sectorBtn(`Revoke ${label}`, 'btn-reject', () => {
+        // Two-step: ask for confirmation inline
+        box.replaceChildren();
+        const msg = document.createElement('span');
+        msg.className = 'sector-confirm-msg';
+        msg.textContent = `Revoke ${label} verification?`;
+        const yes = sectorBtn('Confirm revoke', 'btn-reject', async () => {
+            yes.disabled = true;
+            no.disabled = true;
+            yes.textContent = 'Revoking...';
+            const ok = await revokeSector(uid, key);
+            if (!ok) renderSectorActions(uid, key);
+        });
+        const no = sectorBtn('Cancel', 'btn-view', () => renderSectorActions(uid, key));
+        box.append(msg, yes, no);
+    }));
+}
+
+function renderSectorSection(uid, data) {
+    let any = false;
+    SECTOR_KEYS.forEach(key => {
+        const st    = sectorStatus(data, key);
+        const label = SECTORS[key].label;
+        const block = el(`modal-${key}-block`);
+        if (st === 'none') {
+            block.style.display = 'none';
+            return;
+        }
+        any = true;
+        block.style.display = 'block';
+
+        const b = SECTOR_BADGE[st] || SECTOR_BADGE.pending;
+        const badge = el(`modal-${key}-badge`);
+        badge.className = `badge ${b.cls}`;
+        badge.textContent = b.text;
+
+        renderVerifyImage(`modal-${key}-wrap`, `modal-open-${key}-btn`, data[key + 'ProofUrl'], `${label} proof`, 'No proof uploaded');
+
+        const meta = el(`modal-${key}-meta`);
+        const by = data[key + 'VerifiedBy'];
+        const at = data[key + 'VerifiedAt'];
+        meta.title = '';
+        if (st === 'verified') {
+            meta.textContent = `Verified on ${formatDate(toIso(at))}`;
+            if (by) meta.title = `Verified by ${by}`;
+        } else if (st === 'pending') {
+            meta.textContent = 'Awaiting verification';
+        } else {
+            meta.textContent = 'Verification denied';
+        }
+
+        renderSectorActions(uid, key);
+    });
+    el('modal-sector-section').style.display = any ? 'block' : 'none';
+}
+
+/** Revoke a verified sector: status back to 'none', record who and when. Returns true on success. */
+async function revokeSector(uid, key) {
+    const admin = auth.currentUser;
+    const user  = allUsers.find(u => u.uid === uid);
+    if (!user || !admin) return false;
+    if (sectorStatus(user, key) !== 'verified') {
+        showToast('Only a verified sector can be revoked.');
+        return false;
+    }
+
+    const now = new Date().toISOString();
+    const patch = {
+        [key + 'Status']:    'none',
+        [key + 'RevokedBy']: admin.uid,
+        [key + 'RevokedAt']: now,
+        updatedAt: now
+    };
+
+    try {
+        await updateDoc(doc(db, 'residents', uid), patch);
+    } catch (err) {
+        console.error('Revoke error:', err);
+        showToast('Failed to revoke. Check Firestore rules.');
+        return false;
+    }
+
+    Object.assign(user, patch);
+
+    if (document.getElementById('user-modal').classList.contains('open')) {
+        renderSectorSection(uid, user);
+    }
+    applyFilters();
+    showToast(`${SECTORS[key].label} verification revoked`);
+    return true;
+}
 
 // =============================================
 // Delete User (rejected / deactivated only, admin password required)
@@ -429,6 +593,7 @@ document.getElementById('delete-password').addEventListener('keydown', (e) => {
 function applyFilters() {
     const search       = document.getElementById('search-input').value.toLowerCase();
     const statusFilter = document.getElementById('status-filter').value;
+    const sectorFilter = document.getElementById('sector-filter').value;
     const tbody        = document.getElementById('all-users-body');
 
     tbody.innerHTML = '';
@@ -438,7 +603,9 @@ function applyFilters() {
         const nameMatch   = user.name.includes(search) || user.email?.toLowerCase().includes(search);
         const statusMatch = statusFilter === 'all' || user.status === statusFilter;
 
-        if (nameMatch && statusMatch) {
+        const sectorOk    = sectorMatch(user, sectorFilter);
+
+        if (nameMatch && statusMatch && sectorOk) {
             const row = buildRow(user.uid, user);
             tbody.appendChild(row);
             count++;
@@ -452,6 +619,7 @@ function applyFilters() {
 
 document.getElementById('search-input').addEventListener('input', applyFilters);
 document.getElementById('status-filter').addEventListener('change', applyFilters);
+document.getElementById('sector-filter').addEventListener('change', applyFilters);
 
 // =============================================
 // Load All Users from Firestore

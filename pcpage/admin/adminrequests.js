@@ -70,6 +70,10 @@ const db   = getFirestore(app);
 // helper used by loadSidebarBadges
 const el = (id) => document.getElementById(id);
 
+// Residents control some stored values, so escape them before putting them in innerHTML
+const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
 // =============================================
 // Page Detection
 // Use window.PAGE_TYPE if set by the HTML page,
@@ -364,8 +368,8 @@ function getActionButtons(docId, status) {
             ? `<span style="font-size:11px;color:var(--red-text);">Rejected</span>` : '';
     }
     const kebab = cfg.menu.length
-        ? `<button class="kebab-btn" data-id="${docId}" data-action="kebab" title="More actions">&#8942;</button>` : '';
-    return `<button class="${cfg.primary.cls}" data-id="${docId}" data-action="${cfg.primary.action}">${cfg.primary.label}</button>${kebab}`;
+        ? `<button class="kebab-btn" data-id="${escapeHtml(docId)}" data-action="kebab" title="More actions">&#8942;</button>` : '';
+    return `<button class="${cfg.primary.cls}" data-id="${escapeHtml(docId)}" data-action="${cfg.primary.action}">${cfg.primary.label}</button>${kebab}`;
 }
 
 // =============================================
@@ -599,11 +603,15 @@ async function revertStatus(docId, row, data, toStatus) {
 // =============================================
 // Reject Modal
 // =============================================
-function openRejectModal(docId, row) {
+function openRejectModal(docId, row, presetCode = null) {
     const overlay = document.getElementById('reject-modal');
     if (!overlay) return;
     const picker = mountRejectReasonPicker(document.getElementById('reject-reason'));
     picker.reset();
+    if (presetCode) {   // e.g. identity mismatch -> "Details do not match barangay records" (admin can still change it)
+        const sel = document.getElementById('reject-reason')?.previousElementSibling;
+        if (sel && sel.tagName === 'SELECT') { sel.value = presetCode; sel.dispatchEvent(new Event('change')); }
+    }
     overlay.classList.add('show');
 
     document.getElementById('confirm-reject').onclick = async () => {
@@ -686,6 +694,8 @@ async function openApproveModal(docId, data, row) {
     cancelBtn.onclick = () => { overlay.classList.remove('show'); resetQRModal(); };
 
     confirmBtn.onclick = async () => {
+        const blocker = approvalBlocker(latest);
+        if (blocker) { showToast(blocker); return; }
         const expiry = getExpiryDate();
         if (!expiry) return; // validation failed — error shown inline
 
@@ -881,6 +891,17 @@ async function approveFromPreview(docId, rowData, row, expiry, docCode, btn, ove
         const snap = await getDoc(doc(db, 'requests', docId));   // pick up edits made in the preview
         if (snap.exists()) latest = snap.data();
 
+        // Identity (and pregnancy proof) must be checked first - decided on the freshly read request
+        const blocker = approvalBlocker(latest);
+        if (blocker) {
+            showToast(blocker);
+            btn.disabled = false;
+            btn.textContent = '✓ Approve';
+            overlay.classList.remove('show');
+            openRequestModal(docId, latest, row);
+            return;
+        }
+
         const code      = latest.docCode || docCode;
         const qrContent = buildQrContent(latest, code, expiry);
 
@@ -942,7 +963,7 @@ async function openRequestModal(docId, data, row) {
     const livePic = /^https?:\/\//i.test(r.requestPhotoUrl || '') ? r.requestPhotoUrl : '';
     const initial = String(r.residentName || '?').trim().charAt(0).toUpperCase();
     const imgBox  = (src, label) =>
-        `<img class="rd-zoom" src="${src}" alt="${label}" style="display:block;width:100%;max-height:200px;object-fit:contain;background:var(--bg);border:1.5px solid var(--border);border-radius:10px;cursor:zoom-in;">`;
+        `<img class="rd-zoom" src="${escapeHtml(src)}" alt="${escapeHtml(label)}" style="display:block;width:100%;max-height:200px;object-fit:contain;background:var(--bg);border:1.5px solid var(--border);border-radius:10px;cursor:zoom-in;">`;
     const birthTxt = formatBirthDate(rd, r);
     const sexTxt   = rd.sex || rd.gender;
 
@@ -959,6 +980,24 @@ async function openRequestModal(docId, data, row) {
           .rd-pic-col img.rd-id { display:block; width:100%; height:230px; object-fit:contain; background:var(--bg); border:1.5px solid var(--border); border-radius:10px; cursor:zoom-in; transition:box-shadow .15s; }
           .rd-pic-col img.rd-id:hover { box-shadow:0 4px 14px rgba(27,58,107,.25); }
           .rd-pic-col .rd-id + .rd-id { margin-top:8px; }
+          .rd-pic-col img.rd-id.rd-cmp { height:190px; }
+          .rd-verify { margin-top:16px; padding:14px 16px; border:1.5px solid var(--border,#D0DCF0); border-radius:12px; background:var(--bg,#F0F4FA); }
+          .rd-verify:empty { display:none; }
+          .rd-vnote { display:block; font-size:12px; color:var(--text-sub,#6B7A99); margin:0 0 10px; line-height:1.5; }
+          .rd-vrow { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+          .rd-vbtn { height:38px; padding:0 16px; border-radius:10px; font:800 13px 'Nunito',sans-serif; cursor:pointer; border:2px solid var(--border,#D0DCF0); background:#fff; color:var(--text-main,#1B3A6B); }
+          .rd-vbtn.ok { border-color:#28A745; color:#155724; }
+          .rd-vbtn.ok.on { background:#D4EDDA; }
+          .rd-vbtn.bad { border-color:#DC3545; color:#721C24; }
+          .rd-vbtn.bad.on { background:#F8D7DA; }
+          .rd-vbtn:disabled { opacity:.6; cursor:wait; }
+          .rd-vstat { font-size:12px; font-weight:800; color:var(--text-sub,#6B7A99); }
+          .rd-vstat.ok { color:#155724; }
+          .rd-vstat.bad { color:#721C24; }
+          .rd-prow { display:flex; gap:14px; align-items:flex-start; flex-wrap:wrap; }
+          .rd-prf { width:160px; height:120px; object-fit:contain; background:#fff; border:1.5px solid var(--border,#D0DCF0); border-radius:10px; cursor:zoom-in; }
+          .rd-pinfo { display:flex; flex-direction:column; gap:6px; min-width:0; flex:1; }
+          .rd-warn { margin-top:8px; padding:8px 10px; border-radius:8px; background:#FFF3CD; color:#856404; font-size:12px; font-weight:800; line-height:1.4; }
           @media (max-width: 760px) {
             .rd-compare { grid-template-columns: 1fr; }
             .rd-pic-col { position:static; order:-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; }
@@ -983,7 +1022,7 @@ async function openRequestModal(docId, data, row) {
                     <p class="rd-col-title">Resident Information</p>
                     <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;">
                         ${faceSrc
-                            ? `<img class="rd-zoom" src="${faceSrc}" alt="Profile" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:2px solid var(--border);flex-shrink:0;cursor:zoom-in;">`
+                            ? `<img class="rd-zoom" src="${escapeHtml(faceSrc)}" alt="Profile" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:2px solid var(--border);flex-shrink:0;cursor:zoom-in;">`
                             : `<div style="width:64px;height:64px;border-radius:50%;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;flex-shrink:0;">${esc(initial)}</div>`}
                         <div style="min-width:0;">
                             <div style="font-size:16px;font-weight:800;color:var(--text-main);overflow-wrap:anywhere;">${esc(r.residentName)}</div>
@@ -1003,16 +1042,23 @@ async function openRequestModal(docId, data, row) {
                 </div>
                 <!-- RIGHT: live photo + valid ID, beside the details for easy comparison -->
                 <div class="rd-pic-col">
-                    <p class="rd-col-title">Live Photo taken at request (click to zoom)</p>
+                    ${r.uid ? `<p class="rd-col-title">Registered photo (click to zoom)</p>
+                    ${faceSrc
+                        ? `<img class="rd-zoom rd-id rd-cmp" src="${esc(faceSrc)}" alt="Registered photo">`
+                        : `<div class="modal-field"><p>No registered photo on file</p></div>`}` : ''}
+                    <p class="rd-col-title" style="margin-top:${r.uid ? 16 : 0}px;">Live Photo taken at request (click to zoom)</p>
                     ${livePic
-                        ? `<img class="rd-zoom rd-id" src="${esc(livePic)}" alt="Live photo">`
+                        ? `<img class="rd-zoom rd-id rd-cmp" src="${esc(livePic)}" alt="Live photo">`
                         : `<div class="modal-field"><p>No live photo on this request</p></div>`}
+                    ${r.faceCheck === 'skipped' ? `<div class="rd-warn">⚠ The face check was skipped for this photo. Compare it carefully with the registered photo.</div>` : ''}
                     <p class="rd-col-title" style="margin-top:16px;">Valid ID (click to zoom, drag to move)</p>
                     ${idImgs.length
-                        ? idImgs.map((s, i) => `<img class="rd-zoom rd-id" src="${s}" alt="ID ${i + 1}">`).join('')
+                        ? idImgs.map((s, i) => `<img class="rd-zoom rd-id" src="${escapeHtml(s)}" alt="ID ${i + 1}">`).join('')
                         : `<div class="modal-field"><p>No ID image found on this resident</p></div>`}
                 </div>
             </div>
+            <div class="rd-verify" id="rd-verify"></div>
+            <div class="rd-verify" id="rd-priority"></div>
             <div class="modal-btn-row" id="rd-buttons" style="margin-top:16px;"></div>
         </div>`;
     document.body.appendChild(overlay);
@@ -1027,19 +1073,148 @@ async function openRequestModal(docId, data, row) {
         const b = document.createElement('button');
         b.type = 'button'; b.className = cls; b.textContent = text; b.onclick = fn;
         btns.appendChild(b);
+        return b;
     };
+
+    // ---- Identity check + priority review (admin only) ----
+    const canReview  = r.status === 'pending' || r.status === 'processing';
+    const identityOk = () => !!r.isWalkIn || r.identityVerified === true;
+    let processBtn = null;
+    const syncProcess = () => {
+        if (!processBtn) return;
+        processBtn.disabled      = !identityOk();
+        processBtn.style.opacity = identityOk() ? '' : '.5';
+        processBtn.style.cursor  = identityOk() ? '' : 'not-allowed';
+        processBtn.title         = identityOk() ? '' : 'Confirm the resident’s identity first';
+    };
+    const wireZoom = (root) => root.querySelectorAll('.rd-zoom').forEach(img => img.addEventListener('click', () => openLightbox(img.src)));
+
+    async function saveIdentity(ok) {
+        try {
+            await updateDoc(doc(db, 'requests', docId), {
+                identityVerified: ok,
+                verifiedBy:       auth.currentUser?.uid || '',
+                verifiedAt:       serverTimestamp(),
+                updatedAt:        serverTimestamp()
+            });
+            r = { ...r, identityVerified: ok, verifiedBy: auth.currentUser?.uid || '', verifiedAt: new Date() };
+            await writeAudit(ok ? 'request_identity_verified' : 'request_identity_mismatch', docId, r,
+                ok ? 'Live photo matches the registered photo' : 'Live photo does not match the registered photo');
+            return true;
+        } catch (err) {
+            console.error('Identity save failed:', err);
+            showToast('Could not save the identity check. Check Firestore rules.');
+            return false;
+        }
+    }
+
+    function renderVerify() {
+        const box = overlay.querySelector('#rd-verify');
+        if (!box) return;
+        if (r.isWalkIn) {
+            box.innerHTML = `<p class="rd-col-title">Identity check</p><span class="rd-vnote" style="margin:0;">Walk-in request. The resident was checked in person at the counter, so no photo comparison is needed.</span>`;
+            return;
+        }
+        const when = esc(formatDate(r.verifiedAt));
+        const status = r.identityVerified === true  ? `<span class="rd-vstat ok">✓ Identity verified on ${when}</span>`
+                     : r.identityVerified === false ? `<span class="rd-vstat bad">✕ Marked as not matching on ${when}</span>`
+                     : `<span class="rd-vstat">${canReview ? 'Not checked yet' : 'No identity check was recorded for this request'}</span>`;
+        box.innerHTML = `<p class="rd-col-title">Identity check</p>` + (canReview ? `
+            <span class="rd-vnote">Compare the registered photo with the live photo, then choose one. This is required before the request can be approved.</span>
+            <div class="rd-vrow">
+                <button type="button" class="rd-vbtn ok${r.identityVerified === true ? ' on' : ''}" id="rd-id-ok">Identity verified</button>
+                <button type="button" class="rd-vbtn bad${r.identityVerified === false ? ' on' : ''}" id="rd-id-bad">Does not match</button>
+            </div>` : '') + status;
+        const okBtn = box.querySelector('#rd-id-ok'), badBtn = box.querySelector('#rd-id-bad');
+        const lock = (v) => { if (okBtn) okBtn.disabled = v; if (badBtn) badBtn.disabled = v; };
+        if (okBtn) okBtn.onclick = async () => {
+            lock(true);
+            await saveIdentity(true);
+            renderVerify(); syncProcess();
+        };
+        if (badBtn) badBtn.onclick = async () => {
+            lock(true);
+            const saved = await saveIdentity(false);
+            renderVerify(); syncProcess();
+            if (saved && confirm('The photos do not match. Reject this request now?')) {
+                close();
+                openRejectModal(docId, row, 'details_mismatch');
+            }
+        };
+    }
+
+    async function savePriorityReview(ok) {
+        try {
+            await updateDoc(doc(db, 'requests', docId), {
+                priorityStatus:     ok ? 'verified' : 'denied',
+                priorityRank:       ok ? 1 : 0,
+                priorityVerifiedBy: auth.currentUser?.uid || '',
+                priorityVerifiedAt: serverTimestamp(),
+                updatedAt:          serverTimestamp()
+            });
+            r = { ...r, priorityStatus: ok ? 'verified' : 'denied', priorityRank: ok ? 1 : 0,
+                  priorityVerifiedBy: auth.currentUser?.uid || '', priorityVerifiedAt: new Date() };
+            await writeAudit(ok ? 'request_priority_verified' : 'request_priority_denied', docId, r,
+                'Pregnancy proof ' + (ok ? 'accepted' : 'not acceptable'));
+            return true;
+        } catch (err) {
+            console.error('Priority review failed:', err);
+            showToast('Could not save the priority review. Check Firestore rules.');
+            return false;
+        }
+    }
+
+    function renderPriority() {
+        const box = overlay.querySelector('#rd-priority');
+        if (!box) return;
+        if (!PRIORITY_LABELS[r.prioritySector]) { box.innerHTML = ''; return; }
+        const p = priorityState(r);
+        const pregnant = r.prioritySector === 'pregnant';
+        const proof = /^https?:\/\//i.test(r.priorityProofUrl || '') ? r.priorityProofUrl : '';
+        const stateTxt = {
+            active:  pregnant ? 'Proof accepted' : 'Verified by staff on the resident’s account',
+            review:  'Proof not reviewed yet',
+            expired: 'Priority ended (the due date has passed)',
+            none:    'Priority not approved'
+        }[p.state];
+        const cls = p.state === 'active' ? 'ok' : p.state === 'none' ? 'bad' : '';
+        const showBtns = pregnant && canReview && p.state !== 'expired';
+        box.innerHTML = `<p class="rd-col-title">Priority: ${esc(PRIORITY_LABELS[r.prioritySector])}</p>
+            <div class="rd-prow">
+                ${proof ? `<img class="rd-zoom rd-prf" src="${esc(proof)}" alt="Priority proof">` : `<span class="rd-vnote" style="margin:0;">No proof image on this request</span>`}
+                <div class="rd-pinfo">
+                    <span class="rd-vstat ${cls}">${stateTxt}</span>
+                    ${pregnant ? `<span class="rd-vnote" style="margin:0;">Due date: ${esc(formatDate(r.priorityExpiresAt))}</span>` : ''}
+                    ${showBtns ? `<div class="rd-vrow" style="margin:4px 0 0;">
+                        <button type="button" class="rd-vbtn ok${p.state === 'active' ? ' on' : ''}" id="rd-pr-ok">Proof OK</button>
+                        <button type="button" class="rd-vbtn bad${p.state === 'none' ? ' on' : ''}" id="rd-pr-bad">Not acceptable</button>
+                    </div>` : ''}
+                </div>
+            </div>`;
+        wireZoom(box);
+        const okBtn = box.querySelector('#rd-pr-ok'), badBtn = box.querySelector('#rd-pr-bad');
+        const lock = (v) => { if (okBtn) okBtn.disabled = v; if (badBtn) badBtn.disabled = v; };
+        if (okBtn)  okBtn.onclick  = async () => { lock(true); await savePriorityReview(true);  renderPriority(); };
+        if (badBtn) badBtn.onclick = async () => { lock(true); await savePriorityReview(false); renderPriority(); };
+    }
+
+    renderVerify();
+    renderPriority();
+
     mk('Close', 'modal-btn-cancel', close);
     if (r.status === 'pending' || r.status === 'processing') {
         mk('Reject', 'modal-btn-cancel', () => { close(); openRejectModal(docId, row); });
     }
     if (r.status === 'pending') {
-        mk('Process', 'modal-btn-save', async () => {
+        processBtn = mk('Process', 'modal-btn-save', async () => {
+            if (!identityOk()) return showToast('Confirm the resident’s identity first.');
             close();
             const nd = { ...data, ...r };
             const ok = await updateRequestStatus(docId, 'processing', row, nd);
             // auto-open the next step: Preview & Approve
             if (ok) openDocumentModal(docId, { ...nd, status: 'processing' }, { mode: 'approve', row });
         });
+        syncProcess();
     }
 }
 
@@ -1898,6 +2073,78 @@ function printDocument() {
 }
 
 // =============================================
+// Priority + identity helpers
+// =============================================
+const OPEN_STATUSES   = ['pending', 'processing', 'approved'];   // priority only matters while a request is still open
+const PRIORITY_LABELS = { pwd: 'PWD', senior: 'Senior', pregnant: 'Pregnant' };
+
+function toMs(v) {
+    if (!v) return null;
+    const d = v?.toDate ? v.toDate() : new Date(v);
+    const t = d.getTime();
+    return isNaN(t) ? null : t;
+}
+
+// state: 'none' | 'active' | 'review' (pregnancy proof not checked yet) | 'expired' (due date passed)
+function priorityState(r) {
+    const sector = r?.prioritySector;
+    const label  = PRIORITY_LABELS[sector];
+    const none   = { state: 'none', sector: null, label: '' };
+    if (!label || r.priorityStatus === 'denied') return none;
+    if (sector === 'pregnant') {
+        const exp = toMs(r.priorityExpiresAt);
+        if (exp !== null && exp < Date.now()) return { state: 'expired', sector, label };
+        if (r.priorityStatus === 'verified') return { state: 'active', sector, label };
+        if (r.priorityStatus === 'declared') return { state: 'review', sector, label };
+        return none;
+    }
+    // PWD / Senior: only a sector staff already verified counts
+    return r.priorityStatus === 'verified' ? { state: 'active', sector, label } : none;
+}
+
+// 0 = goes to the top of the list, 1 = normal. Finished requests never jump up.
+function prioritySortKey(r) {
+    const s = priorityState(r).state;
+    return OPEN_STATUSES.includes(r.status) && (s === 'active' || s === 'review') ? 0 : 1;
+}
+
+function priorityCellHTML(r) {
+    const p = priorityState(r);
+    if (p.state === 'none') return '<span class="no-validity">—</span>';
+    const text = p.state === 'review' ? `${p.label} (review)` : p.state === 'expired' ? `${p.label} (expired)` : p.label;
+    return `<span class="rq-chip rq-${p.state === 'active' ? p.sector : p.state}">${text}</span>`;
+}
+
+// Why this request may not be approved yet ('' = fine). Walk-ins are checked in person, so they skip the photo check.
+function approvalBlocker(r) {
+    if (!r?.isWalkIn && r?.identityVerified !== true) {
+        return 'Confirm the resident’s identity first (open View Request).';
+    }
+    if (r?.prioritySector === 'pregnant' && priorityState(r).state === 'review') {
+        return 'Review the pregnancy proof first (open View Request).';
+    }
+    return '';
+}
+
+async function writeAudit(action, docId, r, details) {
+    try {
+        await addDoc(collection(db, 'auditLogs'), {
+            action,
+            targetType:   'request',
+            targetId:     docId,
+            referenceNo:  r.referenceNo || '',
+            residentName: r.residentName || '',
+            residentUid:  r.uid || '',
+            documentType: r.documentType || '',
+            details:      details || '',
+            adminUid:     auth.currentUser?.uid || '',
+            adminEmail:   auth.currentUser?.email || '',
+            createdAt:    serverTimestamp()
+        });
+    } catch (err) { console.error('Audit log failed (check Firestore rules):', err); }
+}
+
+// =============================================
 // Build Table Row
 // =============================================
 function buildRow(docId, data) {
@@ -1907,6 +2154,7 @@ function buildRow(docId, data) {
     row.dataset.status = data.status;
     row.dataset.name   = (data.residentName || '').toLowerCase();
     row.dataset.doc    = (data.documentType || '').toLowerCase();
+    row.dataset.priority = prioritySortKey(data) === 0 ? '1' : '0';
 
     row.innerHTML = `
         <div class="col-icon">
@@ -1915,12 +2163,13 @@ function buildRow(docId, data) {
             </div>
         </div>
         <div class="col-name">
-            <h4>${data.documentType || '—'}</h4>
-            <p>Ref: ${data.referenceNo || '—'}</p>
+            <h4>${escapeHtml(data.documentType || '—')}</h4>
+            <p>Ref: ${escapeHtml(data.referenceNo || '—')}${data.faceCheck === 'skipped' ? ' <span class="rq-chip rq-warn" title="The face check was skipped when this photo was taken">⚠ Face check skipped</span>' : ''}</p>
         </div>
-        <div class="col-user"><span>${data.residentName || '—'}</span></div>
+        <div class="col-user"><span>${escapeHtml(data.residentName || '—')}</span></div>
         <div class="col-date"><span>${formatDate(data.createdAt)}</span></div>
-        <div class="col-purpose"><span>${data.purpose || '—'}</span></div>
+        <div class="col-purpose"><span>${escapeHtml(data.purpose || '—')}</span></div>
+        <div class="col-priority">${priorityCellHTML(data)}</div>
         <div class="col-status">${statusCellHTML(data.status)}</div>
         ${isAllPage ? `<div class="col-validity">${validityCellHTML(data.status, data.expiresAt)}</div>` : ''}
         <div class="col-action">
@@ -1964,6 +2213,13 @@ function injectListStyles() {
         .list-pager button:hover:not(:disabled) { background: #eef2f9; }
         .list-pager button.active { background: #1B3A6B; color: #fff; border-color: #1B3A6B; }
         .list-pager button:disabled { opacity: .4; cursor: not-allowed; }
+        .rq-chip { display: inline-block; padding: 3px 10px; border-radius: 20px; font-size: 11px; font-weight: 800; white-space: nowrap; line-height: 1.3; }
+        .rq-pwd { background: #E3F2FD; color: #1565C0; }
+        .rq-senior { background: #EDE7F6; color: #4527A0; }
+        .rq-pregnant { background: #FCE4EC; color: #AD1457; }
+        .rq-review, .rq-warn { background: #FFF3CD; color: #856404; }
+        .rq-expired { background: #EEF1F6; color: #6B7A99; }
+        .rq-warn { margin-left: 6px; }
     `;
     document.head.appendChild(s);
 }
@@ -1971,7 +2227,7 @@ function injectListStyles() {
 function createListController(tbody, { emptyMsg, getTab }) {
     injectListStyles();
 
-    const state = { docs: [], sort: 'newest', page: 1 };
+    const state = { docs: [], sort: isPendingPage ? 'oldest' : 'newest', page: 1 };   // Pending page: oldest first
 
     // ---- Sort button (placed next to the filter dropdown, else above the list) ----
     const sortBtn = document.createElement('button');
@@ -2046,11 +2302,14 @@ function createListController(tbody, { emptyMsg, getTab }) {
 
     function render() {
         sortBtn.textContent = state.sort === 'newest' ? '↓ Newest first' : '↑ Oldest first';
-        sortBtn.title = 'Click to switch sort order';
+        sortBtn.title = 'Open priority requests always come first. Click to switch the order within each group.';
 
-        const filtered = getFiltered().sort((a, b) =>
-            state.sort === 'newest' ? timeOf(b) - timeOf(a) : timeOf(a) - timeOf(b)
-        );
+        // Priority requests (still open) first, then the chosen time order
+        const filtered = getFiltered().sort((a, b) => {
+            const pa = prioritySortKey(a.data()), pb = prioritySortKey(b.data());
+            if (pa !== pb) return pa - pb;
+            return state.sort === 'newest' ? timeOf(b) - timeOf(a) : timeOf(a) - timeOf(b);
+        });
 
         const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
         if (state.page > totalPages) state.page = totalPages;
@@ -2106,6 +2365,8 @@ function handleDeepLink(docs) {
     const row = document.querySelector(`.table-row[data-id="${id}"]`) || buildRow(id, data);
     if (want === 'reject' && (status === 'pending' || status === 'processing')) { openRejectModal(id, row); return; }
     if (want === 'process' && status === 'pending') {
+        // identity has to be checked in View Request first (walk-ins are exempt)
+        if (!data.isWalkIn && data.identityVerified !== true) { openRequestModal(id, data, row); return; }
         (async () => {
             const ok = await updateRequestStatus(id, 'processing', row, data);
             if (ok) openDocumentModal(id, { ...data, status: 'processing' }, { mode: 'approve', row });

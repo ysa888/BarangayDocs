@@ -265,8 +265,10 @@
         <h1>Analytics</h1>
         <p>Document requests by type, resident profile, and request outcome</p>
       </div>
-      <div style="display:flex;gap:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn" onclick="window.print()">Print report</button>
+        <button class="btn" onclick="exportPDF()">Export PDF</button>
+        <button class="btn" onclick="exportExcel()">Export Excel</button>
         <button class="btn solid" onclick="exportCSV()">Export CSV</button>
       </div>
     </div>
@@ -275,6 +277,7 @@
     <div class="bar">
       <select id="period" class="fs"><option value="0">All time</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="180">Last 6 months</option><option value="365">Last 12 months</option></select>
       <select id="doc" class="fs"><option value="all">All documents</option></select>
+      <select id="sector" class="fs"><option value="all">All sectors</option><option value="PWD">PWD</option><option value="Senior">Senior</option><option value="Pregnant">Pregnant</option><option value="Regular">Regular (no priority)</option></select>
       <span id="chips" style="display:flex;gap:8px;flex-wrap:wrap"></span>
       <span id="count" style="font-size:12px;font-weight:700;color:var(--text-sub)"></span>
     </div>
@@ -298,6 +301,16 @@
     <div class="grid g21">
       <div class="card"><h3>Age distribution</h3><p>Bars show requests per 5-year age band, the line shows cumulative share</p><div class="cv"><canvas id="cAge"></canvas></div></div>
       <div class="card"><h3>Age statistics</h3><p>Descriptive summary of requesting residents</p><div id="stats"></div></div>
+    </div>
+
+    <div class="sec-head">
+      <h2>Priority Sectors</h2>
+      <p>PWD, senior citizen and pregnant requests. Follows the filters above. Requests filed before priority sectors were added count as Regular.</p>
+    </div>
+    <div class="kpis" id="sKpis"></div>
+    <div class="grid g11">
+      <div class="card"><h3>Requests by sector</h3><p>Share of requests by priority sector</p><div class="cv"><canvas id="cSecCount"></canvas></div></div>
+      <div class="card"><h3>Average processing time by sector</h3><p>Days from request to decision. Regular is the baseline</p><div class="cv"><canvas id="cSecTime"></canvas></div></div>
     </div>
 
     <div class="sec-head">

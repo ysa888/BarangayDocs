@@ -32,6 +32,7 @@ import {
     setDoc,
     increment
 } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
+import { checkFace, preloadFaceCheck, FACE_CHECK_MESSAGES } from "./facecheck.js";
 
 // =============================================
 // Firebase Config & Init
@@ -467,6 +468,8 @@ let homeReqSubmitting   = false;
 const HQ_CLOUDINARY_CLOUD  = 'ddizbxtdd';
 const HQ_CLOUDINARY_PRESET = 'barangaydocs_preset';
 let hqPhotoBlob = null, hqPhotoStream = null, hqPhotoPreviewUrl = null;
+let hqFaceCheck = null;      // 'passed' | 'skipped' for the accepted photo
+let hqPhotoSeq = 0;          // changes when the camera stops, so a late check result is ignored
 
 async function hqUploadPhoto(file) {
     const fd = new FormData();
@@ -484,6 +487,8 @@ function hqPhotoError(msg) {
     el('hqPhotoBox')?.classList.toggle('err', !!msg);
 }
 function hqPhotoStopStream() {
+    hqPhotoSeq++;
+    const snap = el('hqPhotoSnapBtn'); if (snap) { snap.disabled = false; snap.textContent = 'Capture'; }
     if (hqPhotoStream) { hqPhotoStream.getTracks().forEach(t => t.stop()); hqPhotoStream = null; }
     const v = el('hqPhotoVideo'); if (v) v.srcObject = null;
 }
@@ -498,6 +503,7 @@ function hqPhotoRender(state) {
 function hqPhotoReset() {
     hqPhotoStopStream();
     hqPhotoBlob = null;
+    hqFaceCheck = null;
     if (hqPhotoPreviewUrl) { URL.revokeObjectURL(hqPhotoPreviewUrl); hqPhotoPreviewUrl = null; }
     const img = el('hqPhotoImg'); if (img) img.removeAttribute('src');
     hqPhotoError('');
@@ -524,6 +530,9 @@ window.addEventListener('resize', () => { if (el('hqPhotoBox')?.dataset.state ==
 async function hqPhotoStartCamera() {
     const video = el('hqPhotoVideo');
     hqPhotoError('');
+    hqPhotoBlob = null;          // retaking: the old photo no longer counts
+    hqFaceCheck = null;
+    preloadFaceCheck();
     if (!navigator.mediaDevices?.getUserMedia) {
         return hqPhotoError('Camera is not available on this device or browser. Open BarangayDocs in a browser with camera support (HTTPS).');
     }
@@ -548,9 +557,17 @@ function hqPhotoSnap() {
     const c = document.createElement('canvas');
     c.width = Math.round(v.videoWidth * scale); c.height = Math.round(v.videoHeight * scale);
     c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-    c.toBlob(b => {
+    const seq = hqPhotoSeq, snapBtn = el('hqPhotoSnapBtn');
+    snapBtn.disabled = true; snapBtn.textContent = 'Checking…';
+    hqPhotoError('');
+    c.toBlob(async b => {
+        const result = b ? await checkFace(b) : null;
+        if (seq !== hqPhotoSeq) return;          // closed or restarted while checking
+        snapBtn.disabled = false; snapBtn.textContent = 'Capture';
         if (!b) return hqPhotoError('Could not capture the photo. Please try again.');
+        if (FACE_CHECK_MESSAGES[result]) return hqPhotoError(FACE_CHECK_MESSAGES[result]);   // camera stays on
         hqPhotoStopStream();
+        hqFaceCheck = result;
         hqPhotoBlob = b;
         if (hqPhotoPreviewUrl) URL.revokeObjectURL(hqPhotoPreviewUrl);
         hqPhotoPreviewUrl = URL.createObjectURL(b);
@@ -563,6 +580,49 @@ function hqPhotoSnap() {
 function hqShowStep(step) {
     el('hqStepDetails').hidden = step !== 'details';
     el('hqStepPhoto').hidden   = step !== 'photo';
+}
+
+// ---- Priority (same rule as the Requests page): only a sector staff marked 'verified' counts.
+//      Pregnancy needs proof and a due date, so it is declared on the Requests page.
+const HQ_PRIORITY_LABELS = { pwd: 'PWD', senior: 'Senior Citizen' };
+
+function hqVerifiedSector(r) {
+    return ['pwd', 'senior'].find(k => r[k + 'Status'] === 'verified') || null;   // PWD first
+}
+
+function hqPriorityFields(r) {
+    const sector = hqVerifiedSector(r);
+    return {
+        prioritySector:        sector,
+        priorityStatus:        sector ? 'verified' : null,
+        priorityRank:          sector ? 1 : 0,
+        priorityProofUrl:      (sector && r[sector + 'ProofUrl']) || null,
+        priorityProofPublicId: (sector && r[sector + 'ProofPublicId']) || null,
+        priorityExpiresAt:     null
+    };
+}
+
+/** Reads the resident record fresh and shows the priority line in the pop-up */
+async function hqRefreshPriority() {
+    if (!homeReqCtx) return;
+    let r = homeReqCtx.userData;
+    try {
+        const snap = await getDoc(doc(db, 'residents', homeReqCtx.user.uid));
+        if (snap.exists()) r = snap.data();
+    } catch (err) {
+        console.warn('Could not read priority status:', err);   // submit reads it again
+    }
+    const sector = hqVerifiedSector(r);
+    const male = String(r.sex || '').trim().toLowerCase() === 'male';
+    el('hqPriority').hidden = !sector;
+    if (sector) el('hqPriority').textContent = `Priority: ${HQ_PRIORITY_LABELS[sector]} (verified)`;
+    el('hqPregnantNote').hidden = !!sector || male;
+}
+
+function hqUpdatePregnantLink() {
+    const link = el('hqPregnantLink');
+    if (link) link.href = 'barangaydocs_request.html'
+        + (homeReqSelectedId ? `?doc=${encodeURIComponent(homeReqSelectedId)}` : '');
 }
 
 const HOME_REQ_PURPOSES = ['Employment', 'Travel', 'Medical', 'School / Scholarship',
@@ -605,6 +665,9 @@ function ensureHomeRequestModal() {
     .hq-ref { font-size:14px; font-weight:800; color:var(--primary); background:var(--bg); padding:10px 20px; border-radius:10px; margin-bottom:20px; }
     .hq-done { width:100%; height:48px; background:var(--primary); border:none; border-radius:12px; font-family:'Nunito',sans-serif; font-size:15px; font-weight:800; color:#fff; cursor:pointer; }
     .hq-modal [hidden] { display:none !important; }
+    .hq-priority { font-size:12px; font-weight:800; color:var(--primary); background:var(--bg); border-radius:10px; padding:10px 14px; margin-bottom:4px; }
+    .hq-pregnant { font-size:12px; font-weight:700; color:var(--text-sub); line-height:1.5; }
+    .hq-pregnant a { color:var(--primary); font-weight:800; }
     .hq-step-note { font-size:12px; font-weight:700; color:var(--text-sub); margin-bottom:14px; }
     .hq-pbox { position:relative; width:100%; max-width:360px; aspect-ratio:3/4; margin:0 auto; border:2px dashed var(--border); border-radius:16px; background:var(--bg); overflow:hidden; display:flex; align-items:center; justify-content:center; color:var(--text-light); font-size:13px; font-weight:700; text-align:center; }
     .hq-pbox .hq-pph { padding:0 24px; line-height:1.4; }
@@ -655,6 +718,8 @@ function ensureHomeRequestModal() {
                 <label for="hqNotes">Additional Notes (Optional)</label>
                 <textarea id="hqNotes" placeholder="Any special instructions…"></textarea>
             </div>
+            <div class="hq-priority" id="hqPriority" hidden></div>
+            <div class="hq-pregnant" id="hqPregnantNote" hidden>Pregnant? To ask for priority, <a id="hqPregnantLink" href="barangaydocs_request.html">use the Requests page</a>.</div>
             <div class="hq-btns">
                 <button type="button" class="hq-cancel" id="hqCancel">Cancel</button>
                 <button type="button" class="hq-submit" id="hqNext">Next</button>
@@ -726,6 +791,7 @@ function refreshHomeRequestGrid() {
     if (!homeActiveDocs.some(d => d.id === homeReqSelectedId)) {
         homeReqSelectedId = homeActiveDocs[0]?.id || null;   // selected doc was removed/disabled
     }
+    hqUpdatePregnantLink();
     if (!homeActiveDocs.length) {
         grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:20px;font-size:13px;font-weight:700;color:var(--text-light);">No documents available at this time.</div>';
         return;
@@ -745,6 +811,9 @@ function openHomeRequestModal(docId) {
     el('hqNotes').value   = '';
     hqPhotoReset();
     hqShowStep('details');
+    el('hqPriority').hidden = true;
+    el('hqPregnantNote').hidden = true;
+    hqRefreshPriority();
     el('hqOverlay').classList.add('show');
     el('hqPurpose').focus();
 }
@@ -777,6 +846,9 @@ async function submitHomeRequest() {
     btn.disabled = true; btn.textContent = 'Uploading photo…';
 
     try {
+        // read again at submit time, so a sector verified or revoked since the page loaded counts
+        const resSnap = await getDoc(doc(db, 'residents', user.uid));
+        const priority = hqPriorityFields(resSnap.exists() ? resSnap.data() : {});
         const photo = await hqUploadPhoto(hqPhotoBlob);
         btn.textContent = 'Submitting…';
         await addDoc(collection(db, 'requests'), {
@@ -784,6 +856,7 @@ async function submitHomeRequest() {
             residentName: fullName,
             requestPhotoUrl:      photo.url,
             requestPhotoPublicId: photo.publicId,
+            faceCheck:    hqFaceCheck,
             documentType: picked.name,
             purpose,
             notes,
@@ -795,7 +868,8 @@ async function submitHomeRequest() {
             readyAt:      null,
             rejectReason: null,
             docCode:      null,
-            qrContent:    null
+            qrContent:    null,
+            ...priority
         });
 
         closeHomeRequestModal();
@@ -1667,6 +1741,9 @@ function initAccount(user, userData) {
 
     // Request changes to name / birthday / sex / civil status / address / residency
     wireInfoChangeRequest(user, userData, fullName);
+
+    // Priority sectors (PWD / Senior Citizen): declare with proof, staff verify
+    wireSectorDeclaration(user, userData, fullName);
 
     // Email / contact number: verify by email before they can be changed
     wireSecureChange(user, userData);
@@ -2636,6 +2713,360 @@ function wireInfoChangeRequest(user, userData, fullName) {
             banner.hidden = true;
         }
     }, (err) => console.error('Info change status listener failed:', err));
+}
+
+// =============================================
+// PRIORITY SECTORS  (Account → Priority Sectors)
+// PWD / Senior Citizen can be declared later from here. The resident uploads
+// an ID or certificate, and ONE `profileChangeRequests` document is created
+// (requestType: 'sector'). Nothing on the resident record changes until staff
+// approve it in Profile Changes. Sector fields are never written from here.
+// =============================================
+const SEC_CLOUD     = 'ddizbxtdd';
+const SEC_PRESET    = 'barangaydocs_preset';
+const SEC_MAX_BYTES = 5 * 1024 * 1024;
+const SEC_DEFS = {
+    pwd:    { label: 'PWD',            long: 'Person with Disability (PWD)', field: 'pwdStatus',    hint: 'PWD ID or PWD certificate', changed: 'PWD declaration' },
+    senior: { label: 'Senior Citizen', long: 'Senior Citizen',                field: 'seniorStatus', hint: 'Senior Citizen ID',         changed: 'Senior Citizen declaration' }
+};
+const SEC_KEYS = Object.keys(SEC_DEFS);
+const SEC_STATE_TEXT = {
+    none:     'Not declared. Tap to declare.',
+    pending:  'Pending review by barangay staff',
+    verified: 'Verified',
+    denied:   'Not approved. Tap to declare again.'
+};
+
+/** Whole years from yyyy-mm-dd, parsed by hand so time zones cannot shift the day */
+function secAge(iso, today = new Date()) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').slice(0, 10));
+    if (!m) return null;
+    let age = today.getFullYear() - (+m[1]);
+    const tm = today.getMonth() + 1, td = today.getDate();
+    if (tm < +m[2] || (tm === +m[2] && td < +m[3])) age--;
+    return age;
+}
+
+/** Resize a phone photo to a JPEG under 5MB (throws not-image / too-large) */
+async function secPrepare(file) {
+    if (file.type && !file.type.startsWith('image/')) throw new Error('not-image');
+    const url = URL.createObjectURL(file);
+    try {
+        const img = await new Promise((res, rej) => {
+            const i = new Image();
+            i.onload  = () => res(i);
+            i.onerror = () => rej(new Error('decode-failed'));
+            i.src = url;
+        });
+        const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width  = Math.max(1, Math.round(img.naturalWidth  * scale));
+        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+        if (!blob) throw new Error('decode-failed');
+        if (blob.size > SEC_MAX_BYTES) throw new Error('too-large');
+        const base = (file.name || 'proof').replace(/\.[^.]+$/, '');
+        return new File([blob], base + '.jpg', { type: 'image/jpeg' });
+    } catch (err) {
+        if (err.message === 'decode-failed' && file.size <= SEC_MAX_BYTES) return file;
+        if (err.message === 'decode-failed') throw new Error('too-large');
+        throw err;
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
+async function secUpload(file, sector) {
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    fd.append('upload_preset', SEC_PRESET);
+    fd.append('folder', 'barangaydocs/sector_proofs/' + sector);
+    const ctrl  = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);   // weak mobile data should not hang forever
+    try {
+        const res = await fetch(`https://api.cloudinary.com/v1_1/${SEC_CLOUD}/image/upload`, { method: 'POST', body: fd, signal: ctrl.signal });
+        if (!res.ok) throw new Error('upload-failed');
+        const data = await res.json();
+        return { url: data.secure_url, publicId: data.public_id };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function wireSectorDeclaration(user, userData, fullName) {
+    if (!el('sectorCard') || el('secOverlay')) return;
+
+    if (!el('cpwStyles')) {
+        const s = document.createElement('style'); s.id = 'cpwStyles'; s.textContent = CPW_CSS; document.head.appendChild(s);
+    }
+    if (!el('icrStyles')) {
+        const s = document.createElement('style'); s.id = 'icrStyles'; s.textContent = ICR_CSS; document.head.appendChild(s);
+    }
+
+    // ── Modal ──
+    const wrap = document.createElement('div');
+    wrap.id = 'secOverlay';
+    wrap.className = 'cpw-overlay';
+    wrap.hidden = true;
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.setAttribute('aria-labelledby', 'secTitle');
+    wrap.innerHTML = `
+    <div class="cpw-modal icr-modal">
+        <button type="button" class="cpw-x" id="secClose" aria-label="Close">${CPW_ICONS.close}</button>
+        <div class="cpw-icon" id="secIcon"></div>
+        <h3 id="secTitle"></h3>
+        <p class="cpw-sub" id="secSub"></p>
+
+        <form id="secForm" novalidate>
+            <div class="cpw-field" id="secFileField">
+                <label>Proof <span style="font-weight:600;color:var(--text-light)">(required)</span></label>
+                <div class="icr-hint" id="secHint"></div>
+                <input type="file" id="secFile" accept="image/*" hidden>
+                <button type="button" class="icr-drop" id="secFileBtn">${CPW_ICONS.upload}<span id="secFileBtnTxt">Take or choose a photo</span></button>
+                <div class="icr-thumbs" id="secThumb"></div>
+                <div class="cpw-ferr" id="secFileErr" role="alert"></div>
+            </div>
+
+            <div class="icr-banner pending" id="secWarn" hidden></div>
+
+            <div class="cpw-field" style="margin-top:14px">
+                <label for="secNote">Note <span style="font-weight:600;color:var(--text-light)">(optional)</span></label>
+                <textarea id="secNote" class="icr-textarea" maxlength="300" placeholder="Anything the staff should know"></textarea>
+            </div>
+
+            <div class="cpw-alert error" id="secAlert" role="alert" hidden></div>
+            <div class="icr-btns">
+                <button type="button" class="cpw-btn ghost" id="secCancel">Cancel</button>
+                <button type="submit" class="cpw-btn" id="secSubmit">Submit for Review</button>
+            </div>
+        </form>
+
+        <div id="secDone" hidden>
+            <button type="button" class="cpw-btn" id="secDoneBtn">Done</button>
+        </div>
+    </div>`;
+    document.body.appendChild(wrap);
+
+    // ── State ──
+    let resident = { ...userData };   // kept live below
+    let reqs     = [];                // this resident's profileChangeRequests
+    let active   = null;              // 'pwd' | 'senior' while the modal is open
+    let file     = null;
+    let thumbUrl = null;
+    let busy     = false;
+
+    const form = el('secForm'), doneView = el('secDone'), submitBtn = el('secSubmit');
+    const showAlert = (msg) => { const a = el('secAlert'); a.textContent = msg || ''; a.hidden = !msg; };
+    const setIcon   = (name, ok = false) => { el('secIcon').innerHTML = CPW_ICONS[name]; el('secIcon').classList.toggle('ok', ok); };
+
+    const anyPending = () => reqs.some(r => r.status === 'pending');
+    function statusOf(key) {
+        if (reqs.some(r => r.status === 'pending' && r.requestType === 'sector' && r.sector === key)) return 'pending';
+        const s = resident[SEC_DEFS[key].field];
+        return (s === 'pending' || s === 'verified' || s === 'denied') ? s : 'none';
+    }
+    const canDeclare = (st) => st === 'none' || st === 'denied';
+
+    function renderRows() {
+        SEC_KEYS.forEach(key => {
+            const st  = statusOf(key);
+            const p   = el('sectorStatus_' + key);
+            p.textContent   = SEC_STATE_TEXT[st];
+            p.dataset.state = st;
+            el('sectorRow_' + key).classList.toggle('sector-locked', !canDeclare(st));
+            el('sectorArrow_' + key).style.visibility = canDeclare(st) ? 'visible' : 'hidden';
+        });
+    }
+
+    function clearFile() {
+        if (thumbUrl) { URL.revokeObjectURL(thumbUrl); thumbUrl = null; }
+        file = null;
+        el('secThumb').innerHTML = '';
+        el('secFileBtnTxt').textContent = 'Take or choose a photo';
+    }
+
+    function setFile(f) {
+        clearFile();
+        file = f;
+        thumbUrl = URL.createObjectURL(f);
+        const row = document.createElement('div'); row.className = 'icr-thumb';
+        const img = document.createElement('img'); img.src = thumbUrl; img.alt = 'Proof preview';
+        const tn  = document.createElement('div'); tn.className = 'tn';
+        const n1  = document.createElement('div'); n1.textContent = f.name;
+        const n2  = document.createElement('div'); n2.textContent = Math.max(1, Math.round(f.size / 1024)) + ' KB';
+        tn.append(n1, n2);
+        const rm  = document.createElement('button'); rm.type = 'button'; rm.textContent = 'Remove';
+        rm.addEventListener('click', clearFile);
+        row.append(img, tn, rm);
+        el('secThumb').appendChild(row);
+        el('secFileBtnTxt').textContent = 'Choose a different photo';
+        el('secFileField').classList.remove('err');
+        el('secFileErr').textContent = '';
+    }
+
+    function showView(kind) {   // 'form' | 'done'
+        form.hidden     = kind !== 'form';
+        doneView.hidden = kind !== 'done';
+    }
+
+    function openModal(key) {
+        active = key;
+        const def = SEC_DEFS[key];
+        clearFile();
+        el('secNote').value = '';
+        el('secFileErr').textContent = '';
+        el('secFileField').classList.remove('err');
+        showAlert('');
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Submit for Review';
+        setIcon('edit');
+        el('secTitle').textContent = `Declare as ${def.long}`;
+        el('secSub').textContent = 'Barangay staff will review your proof before your sector is verified. Only authorized staff can see it.';
+        el('secHint').textContent = `Upload a clear photo of your ${def.hint}. Make sure the name and details are readable.`;
+
+        // Declared Senior but the birth date on record says under 60: warn, never block
+        const age  = secAge(resident.birthday);
+        const warn = el('secWarn');
+        if (key === 'senior' && age !== null && age < 60) {
+            warn.textContent = 'The date of birth on your record makes you younger than 60. You can still submit, but staff will check your ID and may not approve it if it does not match.';
+            warn.hidden = false;
+        } else {
+            warn.textContent = '';
+            warn.hidden = true;
+        }
+        showView('form');
+        wrap.hidden = false;
+    }
+
+    function openWait() {
+        active = null;
+        setIcon('lock');
+        el('secTitle').textContent = 'Please wait for your pending request';
+        el('secSub').textContent = 'You already have a request waiting for staff review. You can declare a priority sector once it has been reviewed.';
+        showView('done');
+        wrap.hidden = false;
+    }
+
+    function closeModal() {
+        if (busy) return;
+        wrap.hidden = true;
+        clearFile();
+        active = null;
+    }
+
+    function onRow(key) {
+        if (!canDeclare(statusOf(key))) return;
+        anyPending() ? openWait() : openModal(key);
+    }
+
+    // ── Events ──
+    SEC_KEYS.forEach(key => {
+        const row = el('sectorRow_' + key);
+        row.addEventListener('click', () => onRow(key));
+        row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRow(key); } });
+    });
+    el('secClose').addEventListener('click', closeModal);
+    el('secCancel').addEventListener('click', closeModal);
+    el('secDoneBtn').addEventListener('click', closeModal);
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) closeModal(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wrap.hidden) closeModal(); });
+
+    el('secFileBtn').addEventListener('click', () => el('secFile').click());
+    el('secFile').addEventListener('change', async (e) => {
+        const picked = e.target.files[0];
+        e.target.value = '';
+        if (!picked) return;
+        const ferr = el('secFileErr');
+        ferr.textContent = '';
+        try {
+            setFile(await secPrepare(picked));
+        } catch (err) {
+            ferr.textContent = err.message === 'not-image' ? 'Please choose a photo (JPG or PNG).'
+                : err.message === 'too-large' ? 'That photo is too large. Maximum size is 5MB.'
+                : 'We couldn\'t read that photo. Please try another one.';
+        }
+    });
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (busy || !active) return;
+        showAlert('');
+        if (!file) {
+            el('secFileField').classList.add('err');
+            el('secFileErr').textContent = `Please add a photo of your ${SEC_DEFS[active].hint}.`;
+            return;
+        }
+
+        const key  = active;
+        const def  = SEC_DEFS[key];
+        const note = el('secNote').value.trim();
+        busy = true;
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="cpw-spin"></span> Uploading…';
+        try {
+            // Only one pending request at a time (shared with info changes and profile picture)
+            const dup = await getDocs(query(collection(db, ICR_COLLECTION), where('uid', '==', user.uid), where('status', '==', 'pending')));
+            if (!dup.empty) {
+                showAlert('You already have a request waiting for staff review. Please wait for it to be reviewed first.');
+                return;
+            }
+
+            const { url, publicId } = await secUpload(file, key);
+            submitBtn.innerHTML = '<span class="cpw-spin"></span> Submitting…';
+
+            await addDoc(collection(db, ICR_COLLECTION), {
+                uid: user.uid,
+                email: user.email,
+                residentName: fullName,
+                status: 'pending',
+                requestType: 'sector',
+                sector: key,
+                changedFields: [def.changed],
+                updates: {},
+                previous: { [def.field]: resident[def.field] || 'none' },
+                reason: note,
+                proofRequired: true,
+                proof: [],
+                sectorProofUrl: url,
+                sectorProofPublicId: publicId,
+                createdAt: serverTimestamp()
+            });
+
+            busy = false;
+            setIcon('check', true);
+            el('secTitle').textContent = 'Request Submitted';
+            el('secSub').textContent = `Your ${def.label} declaration was sent to the barangay for review. You can track its status on this page.`;
+            showView('done');
+        } catch (err) {
+            console.error('Sector declaration failed:', err);
+            showAlert(err?.code === 'permission-denied'
+                ? 'You don\'t have permission to submit this request. Please contact the barangay office.'
+                : err?.message === 'upload-failed' || err?.name === 'AbortError'
+                    ? 'We couldn\'t upload your photo. Please check your connection and try again.'
+                    : 'We couldn\'t submit your request. Please check your connection and try again.');
+        } finally {
+            busy = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Submit for Review';
+        }
+    });
+
+    // ── Live data: the resident record (status) and this resident's requests ──
+    onSnapshot(doc(db, 'residents', user.uid), (snap) => {
+        if (snap.exists()) { resident = { ...resident, ...snap.data() }; renderRows(); }
+    }, (err) => console.error('Sector status listener failed:', err));
+
+    onSnapshot(query(collection(db, ICR_COLLECTION), where('uid', '==', user.uid)), (snap) => {
+        reqs = snap.docs.map(d => d.data());
+        renderRows();
+    }, (err) => console.error('Sector request listener failed:', err));
+
+    renderRows();
 }
 
 // =============================================

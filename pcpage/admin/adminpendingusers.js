@@ -111,6 +111,51 @@ function formatDate(isoString) {
 }
 
 // =============================================
+// Priority sectors (PWD / Senior Citizen)
+// Staff verify the proof. Approving the account never changes a sector.
+// =============================================
+const SECTORS = {
+    pwd:    { label: 'PWD',    status: 'pwdStatus',    proof: 'pwdProofUrl',    by: 'pwdVerifiedBy',    at: 'pwdVerifiedAt' },
+    senior: { label: 'Senior', status: 'seniorStatus', proof: 'seniorProofUrl', by: 'seniorVerifiedBy', at: 'seniorVerifiedAt' }
+};
+const SECTOR_KEYS  = Object.keys(SECTORS);
+const SECTOR_BADGE = { pending: ['waiting', 'Pending'], verified: ['active', 'Verified'], denied: ['inactive', 'Denied'] };
+
+// Missing (older accounts) or unknown values count as "not declared"
+function sectorStatusOf(data, key) {
+    const s = data?.[SECTORS[key].status];
+    return SECTOR_BADGE[s] ? s : 'none';
+}
+
+// Whole years from yyyy-mm-dd, parsed by hand so time zones cannot shift the day
+function ageFromBirthday(iso, today = new Date()) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+    if (!m) return null;
+    let age = today.getFullYear() - (+m[1]);
+    const tm = today.getMonth() + 1, td = today.getDate();
+    if (tm < +m[2] || (tm === +m[2] && td < +m[3])) age--;
+    return age;
+}
+
+// Small PWD / Senior badges under the name in a list row (fixed strings only)
+function renderRowSectorBadges(row) {
+    const box = row.querySelector('.sector-badges');
+    if (!box) return;
+    box.textContent = '';
+    SECTOR_KEYS.forEach(key => {
+        const status = sectorStatusOf(row._userData, key);
+        if (status === 'none') return;
+        const [cls, lbl] = SECTOR_BADGE[status];
+        const b = document.createElement('span');
+        b.className = `badge ${cls} sector-badge`;
+        b.textContent = `${SECTORS[key].label} (${lbl})`;
+        box.appendChild(b);
+    });
+}
+
+let modalUid = null;   // whose Info modal is open
+
+// =============================================
 // View User — INFO Modal
 // =============================================
 function viewUser(uid, data) {
@@ -146,8 +191,89 @@ function viewUser(uid, data) {
         renderPhoto('modal-consent-wrap', 'modal-open-consent-btn', data.consentUrl, 'Landlord consent', 'No landlord consent uploaded');
     }
 
+    modalUid = uid;
+    renderSectorBlock(data);
+
     el('user-modal').classList.add('open');
 }
+
+// Fills the "Priority Sectors" block of the Info modal
+function renderSectorBlock(data) {
+    const declared = SECTOR_KEYS.filter(key => sectorStatusOf(data, key) !== 'none');
+    el('modal-sector-none').style.display = declared.length ? 'none' : 'block';
+
+    SECTOR_KEYS.forEach(key => {
+        const cfg    = SECTORS[key];
+        const status = sectorStatusOf(data, key);
+        const block  = el(`modal-${key}-block`);
+        block.style.display = status === 'none' ? 'none' : 'block';
+        if (status === 'none') return;
+
+        const [cls, lbl] = SECTOR_BADGE[status];
+        const badge = el(`modal-${key}-status`);
+        badge.className   = `badge ${cls}`;
+        badge.textContent = lbl;
+
+        renderPhoto(`modal-${key}-wrap`, `modal-open-${key}-btn`, data[cfg.proof],
+            `${cfg.label} proof`, 'No proof uploaded');
+
+        // Verify / Deny only while the decision is still open
+        el(`modal-${key}-actions`).style.display = status === 'pending' ? 'flex' : 'none';
+        el(`modal-${key}-verify`).disabled = false;
+        el(`modal-${key}-deny`).disabled   = false;
+    });
+
+    // Declared Senior but the birth date on record says under 60: hint for the reviewer
+    const note = el('modal-senior-warn');
+    const age  = ageFromBirthday(data.birthday);
+    const seniorDeclared = sectorStatusOf(data, 'senior') !== 'none';
+    if (seniorDeclared && age !== null && age < 60) {
+        note.textContent = `Declared as Senior Citizen, but the age on record is ${age}. Check the ID carefully.`;
+        note.style.display = 'block';
+    } else {
+        note.textContent = '';
+        note.style.display = 'none';
+    }
+}
+
+// Verify or Deny one sector. Records who decided and when.
+async function decideSector(uid, key, decision) {
+    const cfg      = SECTORS[key];
+    const adminUid = auth.currentUser?.uid;
+    if (!adminUid) { showToast('Session expired. Please sign in again.'); return; }
+
+    const verifyBtn = el(`modal-${key}-verify`);
+    const denyBtn   = el(`modal-${key}-deny`);
+    verifyBtn.disabled = true;
+    denyBtn.disabled   = true;
+
+    try {
+        const stamp = {
+            [cfg.status]: decision,
+            [cfg.by]:     adminUid,
+            [cfg.at]:     new Date().toISOString()
+        };
+        await updateDoc(doc(db, 'residents', uid), stamp);
+
+        const row = el('row-' + uid);
+        if (row) {
+            row._userData = { ...row._userData, ...stamp };
+            renderRowSectorBadges(row);
+            if (modalUid === uid) renderSectorBlock(row._userData);
+        }
+        showToast(decision === 'verified' ? `✓ ${cfg.label} verified` : `${cfg.label} denied`);
+    } catch (err) {
+        console.error('Sector decision error:', err);
+        verifyBtn.disabled = false;
+        denyBtn.disabled   = false;
+        showToast('Failed to save the decision.');
+    }
+}
+
+SECTOR_KEYS.forEach(key => {
+    el(`modal-${key}-verify`)?.addEventListener('click', () => decideSector(modalUid, key, 'verified'));
+    el(`modal-${key}-deny`)?.addEventListener('click',   () => decideSector(modalUid, key, 'denied'));
+});
 
 // Renders a submitted photo into its box, with "Open Full Image" + click-to-enlarge
 function renderPhoto(wrapId, btnId, url, altText, emptyText) {
@@ -203,8 +329,8 @@ async function approveUser(uid, row) {
         });
 
         row._userData = { ...row._userData, status: 'approved' };
-        row.querySelector('.badge').className   = 'badge active';
-        row.querySelector('.badge').textContent = 'Active';
+        row.querySelector('.col-status .badge').className   = 'badge active';
+        row.querySelector('.col-status .badge').textContent = 'Active';
         row.querySelector('.col-action').innerHTML =
             '<div class="action-row"><button class="btn-info">Info</button></div>';
         row.querySelector('.btn-info').addEventListener('click', () => viewUser(uid, row._userData));
@@ -227,8 +353,8 @@ async function rejectUser(uid, row) {
         });
 
         row._userData = { ...row._userData, status: 'rejected' };
-        row.querySelector('.badge').className   = 'badge inactive';
-        row.querySelector('.badge').textContent = 'Rejected';
+        row.querySelector('.col-status .badge').className   = 'badge inactive';
+        row.querySelector('.col-status .badge').textContent = 'Rejected';
         row.querySelector('.col-action').innerHTML =
             '<div class="action-row"><button class="btn-info">Info</button></div>';
         row.querySelector('.btn-info').addEventListener('click', () => viewUser(uid, row._userData));
@@ -256,6 +382,7 @@ function buildRow(uid, data) {
             <div>
                 <h4>${data.firstName} ${data.lastName}</h4>
                 <p>${data.email}</p>
+                <div class="sector-badges"></div>
             </div>
         </div>
         <div class="col-contact"><span>${data.contactNumber || '—'}</span></div>
@@ -276,6 +403,7 @@ function buildRow(uid, data) {
 
     // Store data on row for re-use after approve/reject
     row._userData = data;
+    renderRowSectorBadges(row);
 
     row.querySelector('.btn-info').addEventListener('click',    () => viewUser(uid, row._userData));
     row.querySelector('.btn-approve').addEventListener('click', () => approveUser(uid, row));

@@ -113,6 +113,7 @@
     .col-validity { width: 80px; flex-shrink: 0; }
     .col-action { width: 170px; flex-shrink: 0; text-align: right; }
     .col-status .badge, .col-validity .badge { white-space: nowrap; line-height: 1.2; }
+    .col-priority { width: 100px; flex-shrink: 0; }
     .badge.approved { background: #D6EEF5; color: #0B5566; }
     .badge.released { background: #E2DAF3; color: #3F2A7A; }
     .badge.validity { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; }
@@ -266,6 +267,7 @@
         <span class="col-user">Resident</span>
         <span class="col-date">Date</span>
         <span class="col-purpose">Purpose</span>
+        <span class="col-priority">Priority</span>
         <span class="col-status">Status</span>
         <span class="col-action">Action</span>
       </div>
@@ -810,6 +812,7 @@ img, canvas { max-width: 100%; }
   .table-row > .col-status { order: 4; flex: 0 0 auto; width: auto; padding-left: 48px; margin-top: 10px; }
   .table-row > .col-action { order: 4; flex: 1 1 0; min-width: 0; width: auto; margin-top: 10px; }
   .table-row > .col-validity { order: 4; flex: 0 0 auto; width: auto; margin-top: 10px; }
+  .table-row > .col-priority { order: 2; flex: 0 0 auto; width: auto; margin-top: 6px; }
 }
 
 /* ---- Layout fix: let flex children shrink so nothing forces horizontal scroll ---- */
