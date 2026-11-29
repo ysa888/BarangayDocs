@@ -1,9 +1,14 @@
 // api/analytics-report.js  (Vercel serverless function, free plan)
-// Gemini Interactions API + gemini-3.8-flash.
+// Gemini Interactions API. Primary model gemini-3.8-flash, backup gemini-3.5-flash-lite.
 // Needs one Vercel environment variable: GEMINI_API_KEY
 // Only signed-in admins can use it, and the key never reaches the browser.
 const PROJECT = "barangaydocs-df957";
-const MODEL = "gemini-3.8-flash";
+const PRIMARY = "gemini-3.8-flash";
+const FALLBACK = "gemini-3.5-flash-lite"; // GA, same API; used only if PRIMARY stays busy (503)
+const MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models/";
+const RETRY_WAITS = [2000, 4000, 8000]; // exponential backoff, only for HTTP 503
+const ATTEMPT_MS = 20000; // max time for one Gemini call
+const BUDGET_MS = 55000; // max time for the whole request (retries + fallback)
 const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 const ORIGINS = [
   "https://barangaydocs-df957.web.app",
@@ -58,12 +63,79 @@ const parseJson = (text) => {
 
 // Gemini HTTP status -> what we tell the page (never the key, never Google's raw body)
 const upstream = (status) => {
-  if (status === 429) return [429, "AI quota or rate limit reached. Try again later."];
+  if (status === 429) return [429, "AI quota or rate limit reached. Please wait a while before trying again."];
   if (status === 400) return [502, "AI request was rejected (400). Check the model and request format."];
   if (status === 401 || status === 403) return [502, "AI key was rejected (" + status + "). Check GEMINI_API_KEY in Vercel."];
   if (status === 404) return [502, "AI model or endpoint not found (404)."];
   return [502, "AI service error (" + status + "). Try again in a moment."];
 };
+const BOTH_DOWN = "The AI service is very busy right now. Gemini 3.8 Flash and the backup model are both unavailable. Please try again in a few minutes.";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Logs only model, status and Google's error code. Never the prompt, the data or the key.
+const logErr = (model, tag, r) => console.error(`[ai-report] model=${model} ${tag} status=${r.status}` + (r.info ? " " + r.info : ""));
+
+// One Gemini call. Returns {status, data} on success or {status, info}. status 0 = network error or timeout.
+async function askGemini(model, input, timeoutMs) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const g = await fetch(GEMINI_URL, {
+      method: "POST",
+      signal: ctl.signal,
+      headers: {"Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY},
+      body: JSON.stringify({
+        model,
+        input, // prompt + aggregated numbers
+        store: false, // do not keep the request or answer on Google's side
+        generation_config: {
+          temperature: 0.3,
+          thinking_level: "low", // supported by both models ("minimal" is not on 3.8 Flash)
+          max_output_tokens: 2048, // room for the report plus a little thinking
+        },
+      }),
+    });
+    if (g.ok) return {status: 200, data: await g.json()};
+    let info = "";
+    try { // Google's error code (and message, except on 400 where it could echo request text)
+      const e = JSON.parse(await g.text()).error || {};
+      info = (e.status || "") + (g.status === 400 ? "" : " " + clip(e.message, 120));
+    } catch (e) { /* body was not JSON */ }
+    return {status: g.status, info: info.trim()};
+  } catch (e) {
+    return {status: 0, info: e && e.name === "AbortError" ? "timeout" : "network error"};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Retries ONLY HTTP 503, with backoff waits. Every other status is returned at once.
+async function runModel(model, input, deadline, waits) {
+  for (let i = 0; ; i++) {
+    const left = deadline - Date.now();
+    if (left < 3000) return {status: 0, info: "time budget used up"};
+    const r = await askGemini(model, input, Math.min(ATTEMPT_MS, left));
+    if (r.status !== 503 || i >= waits.length) return r;
+    if (deadline - Date.now() < waits[i] + 3000) return r; // no time left to wait and retry
+    logErr(model, `attempt ${i + 1} busy, retrying in ${waits[i] / 1000}s`, r);
+    await sleep(waits[i]);
+  }
+}
+
+// Free check (no tokens): does the backup model exist for this key? Only a clear 400/403/404 says no.
+async function fallbackExists() {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5000);
+  try {
+    const r = await fetch(MODELS_URL + FALLBACK, {headers: {"x-goog-api-key": process.env.GEMINI_API_KEY}, signal: ctl.signal});
+    if ([400, 403, 404].includes(r.status)) { logErr(FALLBACK, "availability check", {status: r.status}); return false; }
+    return true;
+  } catch (e) {
+    return true; // check itself failed: not proof the model is gone, so still try it
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 module.exports = async (req, res) => {
   const origin = req.headers.origin;
@@ -103,47 +175,30 @@ module.exports = async (req, res) => {
   lastCall.set(uid, Date.now());
   const fail = (code, msg) => { lastCall.delete(uid); return res.status(code).json({error: msg}); };
 
-  // 3) One small Gemini Interactions call (prompt + aggregated data go in `input`)
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 25000);
-  let g;
-  try {
-    g = await fetch(GEMINI_URL, {
-      method: "POST",
-      signal: ctl.signal,
-      headers: {"Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY},
-      body: JSON.stringify({
-        model: MODEL,
-        input: PROMPT + "\n" + json,
-        store: false, // do not keep the request or answer on Google's side
-        generation_config: {
-          temperature: 0.3,
-          thinking_level: "low", // 3.8 Flash does not support "minimal"
-          max_output_tokens: 2048, // room for the report plus a little thinking
-        },
-      }),
-    });
-  } catch (e) {
-    console.error("Gemini request failed:", e && e.name);
-    return fail(504, e && e.name === "AbortError" ? "AI took too long. Try again." : "Could not reach the AI service.");
-  } finally {
-    clearTimeout(timer);
-  }
-  if (!g.ok) {
-    console.error("Gemini error", g.status, (await g.text()).slice(0, 500));
-    const [code, msg] = upstream(g.status);
+  // 3) One small Gemini call: primary model with 503 retries, then the backup model
+  const input = PROMPT + "\n" + json, deadline = Date.now() + BUDGET_MS;
+  let used = PRIMARY, r = await runModel(PRIMARY, input, deadline, RETRY_WAITS);
+  if (r.status === 503 || r.status === 0) { // still busy (or unreachable) after all retries
+    logErr(PRIMARY, "unavailable, trying backup", r);
+    if (!(await fallbackExists())) return fail(503, BOTH_DOWN);
+    used = FALLBACK;
+    r = await runModel(FALLBACK, input, deadline, []);
+    if (r.status !== 200) { logErr(FALLBACK, "backup failed", r); return fail(503, BOTH_DOWN); }
+  } else if (r.status !== 200) {
+    logErr(PRIMARY, "not retried", r); // 400, 401, 403, 404, 429, 500...: retrying would not help
+    const [code, msg] = upstream(r.status);
     return fail(code, msg);
   }
 
   try {
-    const d = await g.json();
+    const d = r.data;
     if (d.status && d.status !== "completed") throw new Error("status " + d.status);
     const out = parseJson(outputText(d));
     if (!out.headline || !out.summary) throw new Error("missing fields");
     return res.status(200).json({
       headline: clip(out.headline, 300), summary: clip(out.summary, 900),
       findings: list(out.findings, 5), concerns: list(out.concerns, 4), actions: list(out.actions, 5),
-      model: MODEL, generatedAt: Date.now(), cached: false,
+      model: used, generatedAt: Date.now(), cached: false,
     });
   } catch (e) {
     console.error("Bad Gemini answer:", e.message);
