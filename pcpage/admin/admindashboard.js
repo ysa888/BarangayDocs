@@ -48,6 +48,7 @@ const mountRejectReasonPicker = mReasons.mountRejectReasonPicker || (ta => ({
         return reason ? { ok: true, reason, code: 'other' } : { ok: false, error: 'Please enter a reason for rejection.' };
     }
 }));
+import { requireAccess, applySidebar } from './adminpermissions.js';
 import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-auth.js";
 import {
     getFirestore,
@@ -90,16 +91,11 @@ onAuthStateChanged(auth, async (user) => {
     }
 
     try {
-        const adminDoc = await getDoc(doc(db, 'admins', user.uid));
-        if (!adminDoc.exists() || adminDoc.data().role !== 'admin') {
-            alert('Access denied. Admins only.');
-            await signOut(auth);
-            window.location.href = '../barangaydocs_login.html';
-            return;
-        }
+        const adminData = await requireAccess(auth, db, user, '../barangaydocs_login.html');
+        if (!adminData) return;
+        applySidebar(adminData);
 
         // Show admin initials/name in navbar avatar if present
-        const adminData = adminDoc.data();
         const initials  = ((adminData.firstName?.[0] || '') + (adminData.lastName?.[0] || '')).toUpperCase() || 'A';
         const avPh      = document.querySelector('.av-ph');
         if (avPh) avPh.textContent = initials;

@@ -53,8 +53,14 @@ document.getElementById('admin-login-btn').addEventListener('click', async () =>
             return;
         }
 
-        if (adminDoc.data().role !== 'admin') {
+        if (!['admin', 'superadmin'].includes(adminDoc.data().role)) {
             alert('Access denied. Insufficient permissions.');
+            await signOut(auth);
+            return;
+        }
+
+        if (adminDoc.data().active === false) {
+            alert('This account has been deactivated. Contact the super admin.');
             await signOut(auth);
             return;
         }
