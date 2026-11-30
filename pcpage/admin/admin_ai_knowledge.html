@@ -513,7 +513,7 @@ $("upBtn").addEventListener("click",async()=>{
     await b.commit();close("uploadModal");toast("Document added");
   }catch(e){console.error(e);setUp(e.message||"Upload failed.",true)}
   finally{$("upBtn").disabled=false}
-});
+}); //
 </script>
 </body>
 </html>
