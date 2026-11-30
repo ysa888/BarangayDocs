@@ -1010,6 +1010,11 @@
     .field-chip:hover { background: #ffefb8; }
     .field-chip code { font-size: 11.5px; font-weight: 800; color: #7a5b00; }
     .field-chip span { font-size: 11px; color: var(--text-sub); text-align: right; }
+    .field-row { display: flex; gap: 6px; align-items: stretch; margin-bottom: 5px; }
+    .field-row .field-chip { flex: 1; min-width: 0; width: auto; margin-bottom: 0; }
+    .field-row .field-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .field-case { flex: 0 0 64px; padding: 0 4px; border: 1.5px solid var(--border); border-radius: 8px; background: #fff; font: 800 11px 'Nunito', sans-serif; color: var(--text-main); cursor: pointer; }
+    .field-case:focus { outline: none; border-color: var(--primary-light); }
     .ps-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .ps-grid .form-group.full { grid-column: 1 / -1; }
     .ps-title { font-size: 11px; font-weight: 800; color: var(--text-light); letter-spacing: .08em; text-transform: uppercase; margin: 14px 0 8px; }

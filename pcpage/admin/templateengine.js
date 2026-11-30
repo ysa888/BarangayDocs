@@ -460,6 +460,14 @@ function textNodesOf(root) {
     return out;
 }
 
+/** Text case of a field: 'upper' = ALL CAPS, 'title' = First Letter Of Each Word Capital, anything else = as stored. */
+export function applyCase(value, mode) {
+    const s = String(value ?? '');
+    if (mode === 'upper') return s.toUpperCase();
+    if (mode === 'title') return s.toLowerCase().replace(/(^|[\s\-'’.(\/])(\p{L})/gu, (m, sep, ch) => sep + ch.toUpperCase());
+    return s;
+}
+
 function fillChip(chip, key, value) {
     const token = '{' + key + '}';
     const nodes = textNodesOf(chip);
@@ -580,10 +588,11 @@ export function renderTemplateHtml(html, values, opts = {}) {
             }
             return;
         }
-        fillChip(chip, key, valueFor(key));
+        fillChip(chip, key, applyCase(valueFor(key), chip.getAttribute('data-case')));
         removeFieldUnderline(chip, root);
         chip.classList.remove('ph');
         chip.removeAttribute('data-field');
+        chip.removeAttribute('data-case');
         if (!chip.getAttribute('class')) chip.removeAttribute('class');
     });
 

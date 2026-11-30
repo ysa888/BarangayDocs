@@ -151,6 +151,12 @@ let documentTypes = [];          // [{ id, name, description, icon, status }]
 let templates = {};              // docId → documentTemplates data
 let residentExtraFields = [];    // discovered resident.<field> placeholders
 let current = null;              // { id, name } while editing
+// Text case per field (Normal / ALL CAPS / First Letter Capital). Remembered in this browser and used when a field is inserted.
+const FIELD_CASE_LABELS = { normal: 'Normal case', upper: 'ALL CAPS', title: 'First Letter Capital' };
+let fieldCase = {};
+try { fieldCase = JSON.parse(localStorage.getItem('tplFieldCase') || '{}') || {}; } catch (_) { fieldCase = {}; }
+const saveFieldCase = () => { try { localStorage.setItem('tplFieldCase', JSON.stringify(fieldCase)); } catch (_) { /* storage blocked */ } };
+
 let editor = null;               // TinyMCE instance
 let pageSettings = normalizePageSettings(DEFAULT_PAGE_SETTINGS);
 let dirty = false;
@@ -477,7 +483,9 @@ function ensureEditor() {
         '.tpl-pagebreak{display:block;height:0;margin:0;padding:0;border:0;position:relative;clear:both}',
         '.tpl-pagebreak::after{content:"Page break";position:absolute;left:0;top:-8px;font:700 10px/16px sans-serif;color:#fff;background:#2a5298;padding:0 6px;border-radius:3px;pointer-events:none}',
         '.tpl-pagebreak[data-pagebreak="blank"]::after{content:"Blank page";background:#7a5b00}',
-        '.ph{background:#fff3cd;border:1px dashed #d4a017;border-radius:3px;padding:0 3px;color:#7a5b00}'
+        '.ph{background:#fff3cd;border:1px dashed #d4a017;border-radius:3px;padding:0 3px;color:#7a5b00}',
+        '.ph[data-case="upper"]::after{content:" ABC";font:800 9px sans-serif;opacity:.7}',
+        '.ph[data-case="title"]::after{content:" Abc";font:800 9px sans-serif;opacity:.7}'
     ].join('\n');
 
     return tinymce.init({
@@ -488,7 +496,7 @@ function ensureEditor() {
         toolbar:
             'undo redo | blocks fontfamily fontsize | bold italic underline strikethrough | forecolor backcolor | ' +
             'alignleft aligncenter alignright alignjustify | lineheight | bullist numlist outdent indent | ' +
-            'table image imglayout hr | textbox rectshape vline | newpage blankpage | casebtn placeholders | styles | removeformat',
+            'table image imglayout hr | textbox rectshape vline | newpage blankpage | casebtn placeholders fieldcase | styles | removeformat',
         style_formats: [
             { title: 'Paragraph spacing: compact', selector: 'p', styles: { marginTop: '0', marginBottom: '2pt' } },
             { title: 'Paragraph spacing: normal', selector: 'p', styles: { marginTop: '0', marginBottom: '8pt' } },
@@ -534,7 +542,7 @@ function ensureEditor() {
         file_picker_callback: pickImageFile,
         table_default_attributes: { border: '0' },
         table_default_styles: { width: '100%', 'border-collapse': 'collapse' },
-        extended_valid_elements: 'span[class|style|data-field],div[class|style|contenteditable],hr[class|style],p[class|style],td[class|style|colspan|rowspan],th[class|style|colspan|rowspan]',
+        extended_valid_elements: 'span[class|style|data-field|data-case],div[class|style|contenteditable],hr[class|style],p[class|style],td[class|style|colspan|rowspan],th[class|style|colspan|rowspan]',
         setup: (ed) => {
             editor = ed;
 
@@ -585,6 +593,24 @@ function ensureEditor() {
                         text: `${f.label}  —  {${f.key}}`,
                         onAction: () => insertField(f.key)
                     }))
+                })))
+            });
+
+            // Change the text case of a field that is already in the document
+            const chipAt = () => { const n = ed.selection.getNode(); return n && n.closest ? n.closest('span.ph[data-field]') : null; };
+            ed.ui.registry.addMenuButton('fieldcase', {
+                text: 'Field case',
+                tooltip: 'Text case of the selected field (click inside a field first)',
+                fetch: (cb) => cb(['normal', 'upper', 'title'].map(m => ({
+                    type: 'togglemenuitem',
+                    text: FIELD_CASE_LABELS[m],
+                    onAction: () => {
+                        const chip = chipAt();
+                        if (!chip) { ed.notificationManager.open({ text: 'Click inside a field first.', type: 'info', timeout: 2500 }); return; }
+                        ed.undoManager.transact(() => ed.dom.setAttrib(chip, 'data-case', m === 'normal' ? null : m));
+                        setDirty(true);
+                    },
+                    onSetup: (api) => { const ch = chipAt(); api.setActive(!!ch && (ch.getAttribute('data-case') || 'normal') === m); return () => {}; }
                 })))
             });
 
@@ -810,14 +836,27 @@ function renderFieldPanel() {
             !q || f.key.toLowerCase().includes(q) || f.label.toLowerCase().includes(q));
         if (!fields.length) return '';
         return `<div class="field-group-label">${escHtml(g.group)}</div>` +
-            fields.map(f => `
-            <button class="field-chip" data-key="${escHtml(f.key)}" type="button">
+            fields.map(f => {
+                const m = fieldCase[f.key] || 'normal';
+                const opt = (v, label) => `<option value="${v}"${m === v ? ' selected' : ''}>${label}</option>`;
+                return `
+            <div class="field-row">
+              <button class="field-chip" data-key="${escHtml(f.key)}" type="button" title="${escHtml(f.label)}">
                 <code>{${escHtml(f.key)}}</code><span>${escHtml(f.label)}</span>
-            </button>`).join('');
+              </button>
+              <select class="field-case" data-key="${escHtml(f.key)}" title="Text case for this field" aria-label="Text case for ${escHtml(f.label)}">
+                ${opt('normal', 'Normal')}${opt('upper', 'ABC')}${opt('title', 'Abc')}
+              </select>
+            </div>`;
+            }).join('');
     }).join('');
-    host.innerHTML = html || '<p class="side-note">No fields match.</p>';
+    host.innerHTML = html
+        ? '<p class="side-note">Pick a text case for each field before inserting it: <b>Normal</b> = as stored, <b>ABC</b> = ALL CAPS, <b>Abc</b> = First Letter Capital. To change a field already in the document, click inside it and use <b>Field case</b> in the toolbar.</p>' + html
+        : '<p class="side-note">No fields match.</p>';
     host.querySelectorAll('.field-chip').forEach(btn =>
         btn.addEventListener('click', () => insertField(btn.dataset.key)));
+    host.querySelectorAll('.field-case').forEach(sel =>
+        sel.addEventListener('change', () => { fieldCase[sel.dataset.key] = sel.value; saveFieldCase(); }));
 }
 
 
@@ -920,10 +959,12 @@ function normalizeChips(ed, userTriggered) {
     }
 }
 
-function insertField(key) {
+function insertField(key, mode) {
     if (!editor) return;
+    const m = mode || fieldCase[key] || 'normal';
+    const caseAttr = (m === 'upper' || m === 'title') ? ` data-case="${m}"` : '';
     editor.focus();
-    editor.insertContent(`<span class="ph" data-field="${escHtml(key)}">{${escHtml(key)}}</span>`);
+    editor.insertContent(`<span class="ph" data-field="${escHtml(key)}"${caseAttr}>{${escHtml(key)}}</span>`);
     setDirty(true);
 }
 
