@@ -1075,7 +1075,7 @@ const DOC_CHUNKS_COLLECTION = 'aiDocChunks';
 const DOC_ANSWER_URL   = 'https://barangaydocs-pcpage.vercel.app/api/chatbot-answer';   // same Vercel project as api/analytics-report
 const DOC_TOP_K        = 4;       // sections sent to the model
 const DOC_MIN_COVERAGE = 0.34;    // share of the question's (weighted) words a section must contain
-const DOC_TIMEOUT_MS   = 20000;
+const DOC_TIMEOUT_MS   = 30000;
 let docCache = null, docLoadedAt = 0, docPending = null;
 
 async function loadDocChunks(matcher) {
