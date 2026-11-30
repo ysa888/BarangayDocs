@@ -1127,7 +1127,7 @@ async function answerFromDocuments(matcher, text) {
         if (!data.answer) return { miss: 'model-no-answer' };
         const seen = new Set(), sources = [];
         picked.forEach(p => { if (!seen.has(p.docId)) { seen.add(p.docId); sources.push({ id: p.docId, category: 'Document', question: p.name }); } });
-        return { reply: String(data.answer).trim(), answered: true, sources, choices: [], choicesLabel: '', kind: 'answer' };
+        return { reply: String(data.answer).trim() + '\n\nAI-generated from the barangay\'s documents. Please confirm with the barangay office if unsure.', answered: true, sources, choices: [], choicesLabel: '', kind: 'answer' };
     } catch (e) {
         console.warn('Document answer failed:', e);
         return null;                       // fall back to the normal "no answer" reply
