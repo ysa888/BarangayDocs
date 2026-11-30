@@ -1076,6 +1076,8 @@ const DOC_ANSWER_URL   = 'https://barangaydocs-pcpage.vercel.app/api/chatbot-ans
 const DOC_TOP_K        = 4;       // sections sent to the model
 const DOC_MIN_COVERAGE = 0.34;    // share of the question's (weighted) words a section must contain
 const DOC_TIMEOUT_MS   = 30000;
+const DOC_ENRICH       = true;    // true = a matched Q&A answer also gets an AI "Additional info" section from documents (set false to turn off)
+const DOC_ENRICH_TIMEOUT_MS = 12000;   // if the AI add-on is slower than this, the normal Q&A answer is shown alone
 let docCache = null, docLoadedAt = 0, docPending = null;
 
 async function loadDocChunks(matcher) {
@@ -1108,26 +1110,28 @@ function pickDocChunks(matcher, cache, text) {
 }
 
 /** A reply object, { miss } when documents were searched but the model could not answer, or null when not applicable. */
-async function answerFromDocuments(matcher, text) {
+async function answerFromDocuments(matcher, text, official) {
     let picked;
     try { picked = pickDocChunks(matcher, await loadDocChunks(matcher), text); }
     catch (e) { console.warn('Document search unavailable:', e); return null; }
     if (!picked.length) return null;
 
-    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), DOC_TIMEOUT_MS);
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), official ? DOC_ENRICH_TIMEOUT_MS : DOC_TIMEOUT_MS);
     try {
         const token = await auth.currentUser.getIdToken();
         const res = await fetch(DOC_ANSWER_URL, {
             method: 'POST', signal: ctrl.signal,
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-            body: JSON.stringify({ question: String(text).slice(0, CHAT_MAX_LEN), excerpts: picked.map(p => ({ source: p.name, text: p.text.slice(0, 2000) })) })
+            body: JSON.stringify({ question: String(text).slice(0, CHAT_MAX_LEN), official: official ? String(official).slice(0, 2000) : undefined, excerpts: picked.map(p => ({ source: p.name, text: p.text.slice(0, 2000) })) })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
         if (!data.answer) return { miss: 'model-no-answer' };
         const seen = new Set(), sources = [];
         picked.forEach(p => { if (!seen.has(p.docId)) { seen.add(p.docId); sources.push({ id: p.docId, category: 'Document', question: p.name }); } });
-        return { reply: String(data.answer).trim() + '\n\nAI-generated from the barangay\'s documents. Please confirm with the barangay office if unsure.', answered: true, sources, choices: [], choicesLabel: '', kind: 'answer' };
+        return { reply: official
+                ? '**Additional info from documents (AI-generated):**\n' + String(data.answer).trim() + '\n\nPlease confirm with the barangay office if unsure.'
+                : String(data.answer).trim() + '\n\nAI-generated from the barangay\'s documents. Please confirm with the barangay office if unsure.', answered: true, sources, choices: [], choicesLabel: '', kind: 'answer' };
     } catch (e) {
         console.warn('Document answer failed:', e);
         return null;                       // fall back to the normal "no answer" reply
@@ -1144,7 +1148,14 @@ async function answerMessage(text) {
     // "thank you" / "salamat": friendly reply, and the chat may follow it with a star rating
     if (m.kind === 'thanks') return { reply: matcher.thanksReply(), answered: true, thanks: true, sources: [], kind: 'thanks' };
 
-    if (m.kind === 'answer') return { ...answerFromEntry(matcher, index, m.entry), kind: 'answer' };
+    if (m.kind === 'answer') {
+        const fixed = { ...answerFromEntry(matcher, index, m.entry), kind: 'answer' };
+        if (!DOC_ENRICH) return fixed;
+        // mix: the official Q&A answer first, then extra details the AI finds in the uploaded documents (if any)
+        const extra = await answerFromDocuments(matcher, text, m.entry.answer);
+        if (!extra || !extra.reply) return fixed;
+        return { ...fixed, reply: fixed.reply + '\n\n' + extra.reply, sources: fixed.sources.concat(extra.sources) };
+    }
 
     if (m.kind === 'choices') {
         return {
