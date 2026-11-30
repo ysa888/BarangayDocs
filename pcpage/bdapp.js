@@ -1078,6 +1078,7 @@ const DOC_MIN_COVERAGE = 0.34;    // share of the question's (weighted) words a 
 const DOC_TIMEOUT_MS   = 30000;
 const DOC_ENRICH       = true;    // true = a matched Q&A answer also gets an AI "Additional info" section from documents (set false to turn off)
 const DOC_GENERAL_FALLBACK = true;   // true = a question nothing else covers gets a short, labelled general AI answer (official matters are refused); false = old "no answer" reply
+const DOC_SHOW_AI_ERRORS = true;   // true = when the AI part cannot load, a short note says so (instead of silently showing nothing)
 const DOC_ENRICH_TIMEOUT_MS = 12000;   // if the AI add-on is slower than this, the normal Q&A answer is shown alone
 let docCache = null, docLoadedAt = 0, docPending = null;
 
@@ -1160,6 +1161,12 @@ async function answerGeneral(text) {
     } finally { clearTimeout(timer); }
 }
 
+/** The fixed reply, plus a short note when the AI part could not be added. */
+function aiUnavailable(fixed) {
+    if (!DOC_SHOW_AI_ERRORS) return fixed;
+    return { ...fixed, reply: fixed.reply + '\n\nAI help is unavailable right now. Please try again in a moment.' };
+}
+
 /** Greetings, thanks and "no answer" replies: the fixed reply first, then a short AI "More help" section. Any failure = the fixed reply alone. */
 async function mixPlain(matcher, index, question, fixed) {
     if (!DOC_ENRICH) return fixed;
@@ -1167,7 +1174,7 @@ async function mixPlain(matcher, index, question, fixed) {
         .sort(() => Math.random() - 0.5).slice(0, 6);
     const topics = titles.length ? [{ source: 'FAQ topics', text: 'Questions this assistant can answer:\n- ' + titles.join('\n- ') }] : [];
     const extra = await answerFromDocuments(matcher, question, fixed.reply, topics);
-    if (!extra || !extra.reply) return fixed;
+    if (!extra || !extra.reply) return aiUnavailable(fixed);
     return { ...fixed, reply: fixed.reply + '\n\n' + extra.reply, sources: (fixed.sources || []).concat(extra.sources) };
 }
 
@@ -1177,7 +1184,7 @@ async function mixWithAI(matcher, index, entry, question, fixed) {
     const related = matcher.relatedTo(index, entry.id).slice(0, 2)
         .map(e => ({ source: 'FAQ', text: ('Q: ' + e.question + '\nA: ' + String(e.answer || '')).slice(0, 1500) }));
     const extra = await answerFromDocuments(matcher, question, entry.answer, related);
-    if (!extra || !extra.reply) return fixed;
+    if (!extra || !extra.reply) return aiUnavailable(fixed);
     return { ...fixed, reply: fixed.reply + '\n\n' + extra.reply, sources: fixed.sources.concat(extra.sources) };
 }
 
