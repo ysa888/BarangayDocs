@@ -1110,11 +1110,11 @@ function pickDocChunks(matcher, cache, text) {
 }
 
 /** A reply object, { miss } when documents were searched but the model could not answer, or null when not applicable. */
-async function answerFromDocuments(matcher, text, official) {
+async function answerFromDocuments(matcher, text, official, related) {
     let picked;
     try { picked = pickDocChunks(matcher, await loadDocChunks(matcher), text); }
     catch (e) { console.warn('Document search unavailable:', e); return null; }
-    if (!picked.length) return null;
+    if (!picked.length && !official) return null;
 
     const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), official ? DOC_ENRICH_TIMEOUT_MS : DOC_TIMEOUT_MS);
     try {
@@ -1122,7 +1122,7 @@ async function answerFromDocuments(matcher, text, official) {
         const res = await fetch(DOC_ANSWER_URL, {
             method: 'POST', signal: ctrl.signal,
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-            body: JSON.stringify({ question: String(text).slice(0, CHAT_MAX_LEN), official: official ? String(official).slice(0, 2000) : undefined, excerpts: picked.map(p => ({ source: p.name, text: p.text.slice(0, 2000) })) })
+            body: JSON.stringify({ question: String(text).slice(0, CHAT_MAX_LEN), official: official ? String(official).slice(0, 2000) : undefined, excerpts: picked.map(p => ({ source: p.name, text: p.text.slice(0, 2000) })).concat(related || []) })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
@@ -1130,12 +1130,22 @@ async function answerFromDocuments(matcher, text, official) {
         const seen = new Set(), sources = [];
         picked.forEach(p => { if (!seen.has(p.docId)) { seen.add(p.docId); sources.push({ id: p.docId, category: 'Document', question: p.name }); } });
         return { reply: official
-                ? '**Additional info from documents (AI-generated):**\n' + String(data.answer).trim() + '\n\nPlease confirm with the barangay office if unsure.'
+                ? '**More help (AI-generated):**\n' + String(data.answer).trim() + '\n\nPlease confirm with the barangay office if unsure.'
                 : String(data.answer).trim() + '\n\nAI-generated from the barangay\'s documents. Please confirm with the barangay office if unsure.', answered: true, sources, choices: [], choicesLabel: '', kind: 'answer' };
     } catch (e) {
         console.warn('Document answer failed:', e);
         return null;                       // fall back to the normal "no answer" reply
     } finally { clearTimeout(timer); }
+}
+
+/** The official Q&A answer first, then an AI "More help" section (documents + related FAQs). Any failure = the Q&A answer alone. */
+async function mixWithAI(matcher, index, entry, question, fixed) {
+    if (!DOC_ENRICH) return fixed;
+    const related = matcher.relatedTo(index, entry.id).slice(0, 2)
+        .map(e => ({ source: 'FAQ', text: ('Q: ' + e.question + '\nA: ' + String(e.answer || '')).slice(0, 1500) }));
+    const extra = await answerFromDocuments(matcher, question, entry.answer, related);
+    if (!extra || !extra.reply) return fixed;
+    return { ...fixed, reply: fixed.reply + '\n\n' + extra.reply, sources: fixed.sources.concat(extra.sources) };
 }
 
 /** The reply for a typed message. Same shape the old backend returned (+ `choices`). */
@@ -1148,14 +1158,7 @@ async function answerMessage(text) {
     // "thank you" / "salamat": friendly reply, and the chat may follow it with a star rating
     if (m.kind === 'thanks') return { reply: matcher.thanksReply(), answered: true, thanks: true, sources: [], kind: 'thanks' };
 
-    if (m.kind === 'answer') {
-        const fixed = { ...answerFromEntry(matcher, index, m.entry), kind: 'answer' };
-        if (!DOC_ENRICH) return fixed;
-        // mix: the official Q&A answer first, then extra details the AI finds in the uploaded documents (if any)
-        const extra = await answerFromDocuments(matcher, text, m.entry.answer);
-        if (!extra || !extra.reply) return fixed;
-        return { ...fixed, reply: fixed.reply + '\n\n' + extra.reply, sources: fixed.sources.concat(extra.sources) };
-    }
+    if (m.kind === 'answer') return mixWithAI(matcher, index, m.entry, text, { ...answerFromEntry(matcher, index, m.entry), kind: 'answer' });
 
     if (m.kind === 'choices') {
         return {
@@ -1182,7 +1185,7 @@ async function answerChoice(entryId) {
     if (!entry) {
         return { reply: 'Sorry, that question is no longer available. Please type your question again.', answered: false, sources: [] };
     }
-    return answerFromEntry(matcher, index, entry);
+    return mixWithAI(matcher, index, entry, entry.question, answerFromEntry(matcher, index, entry));
 }
 
 function answerFromEntry(matcher, index, entry) {
