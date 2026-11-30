@@ -21,7 +21,7 @@ import {
 import {
     PAGE_SIZES, DEFAULT_PAGE_SETTINGS, FIELD_GROUPS,
     normalizePageSettings, paperStyleObject, paperStyleString, baseCss,
-    discoverResidentFields, sampleValues, applyCase, renderTemplateHtml, sanitizeHtml,
+    discoverResidentFields, sampleValues, applyCase, applyFieldMode, fieldModes, isModeValid, kindSample, renderTemplateHtml, sanitizeHtml,
     defaultTemplateHtml, makeQrDataUrl, printTemplateHtml, pageGeometry,
     applyImageLayout, EDITOR_PAGE_GAP_PX, mountPages, fillEmptyParagraphs,
     TEMPLATE_FONT_CSS, PAGE_FIT_TOLERANCE_PX
@@ -489,7 +489,9 @@ function ensureEditor() {
         '.ph[data-case]{position:relative}',
         '.ph[data-case]::after{position:absolute;right:-3px;top:-8px;padding:0 3px;border-radius:3px;font:800 7px/10px sans-serif;letter-spacing:0;text-transform:none;color:#fff;pointer-events:none}',
         '.ph[data-case="upper"]::after{content:"ABC";background:#1565c0}',
-        '.ph[data-case="title"]::after{content:"Abc";background:#28a745}'
+        '.ph[data-case="title"]::after{content:"Abc";background:#28a745}',
+        '.ph[data-case]:not([data-case="upper"]):not([data-case="title"]){background:#fde2c8;border-color:#e67e22;color:#8a4b00}',
+        '.ph[data-case]:not([data-case="upper"]):not([data-case="title"])::after{content:"Fmt";background:#e67e22}'
     ].join('\n');
 
     return tinymce.init({
@@ -604,10 +606,10 @@ function ensureEditor() {
             const chipAt = () => { const n = ed.selection.getNode(); return n && n.closest ? n.closest('span.ph[data-field]') : null; };
             ed.ui.registry.addMenuButton('fieldcase', {
                 text: 'Field case',
-                tooltip: 'Text case of the selected field (click inside a field first)',
-                fetch: (cb) => cb(['normal', 'upper', 'title'].map(m => ({
+                tooltip: 'Format / text case of the selected field (click inside a field first)',
+                fetch: (cb) => { const ch0 = chipAt(); const fk = ch0 ? ch0.getAttribute('data-field') : ''; cb(fieldModes(fk, '').map(({ value: m, label }) => ({
                     type: 'togglemenuitem',
-                    text: FIELD_CASE_LABELS[m],
+                    text: m === 'normal' ? 'Normal' : label,
                     onAction: () => {
                         const chip = chipAt();
                         if (!chip) { ed.notificationManager.open({ text: 'Click inside a field first.', type: 'info', timeout: 2500 }); return; }
@@ -615,7 +617,7 @@ function ensureEditor() {
                         setDirty(true);
                     },
                     onSetup: (api) => { const ch = chipAt(); api.setActive(!!ch && (ch.getAttribute('data-case') || 'normal') === m); return () => {}; }
-                })))
+                }))); }
             });
 
             ed.on('mouseover', (e) => {
@@ -847,23 +849,28 @@ function renderFieldPanel() {
         if (!fields.length) return '';
         return `<div class="field-group-label">${escHtml(g.group)}</div>` +
             fields.map(f => {
-                const m = fieldCase[f.key] || 'normal';
-                const raw = String(f.sample || 'Juan A. Dela Cruz').toLowerCase();
-                const tip = `Examples (stored text: ${raw})\nNormal: ${raw}\nABC: ${applyCase(raw, 'upper')}\nAbc: ${applyCase(raw, 'title')}`;
-                const opt = (v, label) => `<option value="${v}"${m === v ? ' selected' : ''}>${label}</option>`;
+                const modes = fieldModes(f.key, f.sample);
+                const m = isModeValid(f.key, fieldCase[f.key]) ? fieldCase[f.key] : 'normal';
+                const tip = 'Examples\n' + modes.map(o => o.label).join('\n');
+                const opt = (o) => `<option value="${o.value}"${m === o.value ? ' selected' : ''}>${escHtml(o.label)}</option>`;
+                const chipBtn = `<button class="field-chip" data-key="${escHtml(f.key)}" type="button" title="${escHtml(f.label)}">
+                <code>{${escHtml(f.key)}}</code><span>${escHtml(f.label)}</span>
+              </button>`;
+                if (modes.length < 2) return `
+            <div class="field-row">
+              ${chipBtn}
+            </div>`;
                 return `
             <div class="field-row">
-              <button class="field-chip" data-key="${escHtml(f.key)}" type="button" title="${escHtml(f.label)}">
-                <code>{${escHtml(f.key)}}</code><span>${escHtml(f.label)}</span>
-              </button>
-              <select class="field-case" data-mode="${m}" data-key="${escHtml(f.key)}" title="${escHtml(tip)}" aria-label="Text case for ${escHtml(f.label)}">
-                ${opt('normal', 'Normal')}${opt('upper', 'ABC')}${opt('title', 'Abc')}
+              ${chipBtn}
+              <select class="field-case" data-mode="${m}" data-key="${escHtml(f.key)}" title="${escHtml(tip)}" aria-label="Format for ${escHtml(f.label)}">
+                ${modes.map(opt).join('')}
               </select>
             </div>`;
             }).join('');
     }).join('');
     host.innerHTML = html
-        ? '<p class="side-note">Pick a text case for each field: <b>Normal</b> = as stored, <b>ABC</b> = ALL CAPS (blue), <b>Abc</b> = First Letter Capital (green). It is used the next time you insert that field, so you can add the same field again in a different case (set <b>Normal</b>, then click the field). To change one that is already in the document, click inside it and use <b>Field case</b> in the toolbar. Hover the dropdown for examples.</p>' + html
+        ? '<p class="side-note">Pick a format for each field. Name, occupation and address offer <b>ABC</b> / <b>Abc</b>; age, dates, day/month/year and phone numbers offer number, word, ordinal and date formats (the dropdown shows live examples). <b>Normal</b> = as stored. It is used the next time you insert that field, so you can add the same field again in a different format (set <b>Normal</b>, then click the field). To change one that is already in the document, click inside it and use <b>Field case</b> in the toolbar.</p>' + html
         : '<p class="side-note">No fields match.</p>';
     host.querySelectorAll('.field-chip').forEach(btn =>
         btn.addEventListener('click', () => insertField(btn.dataset.key)));
@@ -991,16 +998,18 @@ let caseTipEl = null;
 function hideCaseTip() { if (caseTipEl) caseTipEl.style.display = 'none'; }
 function showCaseTip(ed, chip) {
     const mode = chip.getAttribute('data-case');
-    if (mode !== 'upper' && mode !== 'title') { hideCaseTip(); return; }
+    const fkey = chip.getAttribute('data-field');
+    if (!isModeValid(fkey, mode)) { hideCaseTip(); return; }
     let sample = '';
-    try { sample = String(sampleValues(residentExtraFields)[chip.getAttribute('data-field')] ?? ''); } catch (_) { /* no sample */ }
+    try { sample = String(sampleValues(residentExtraFields)[fkey] ?? ''); } catch (_) { /* no sample */ }
     sample = (sample || 'Juan A. Dela Cruz').toLowerCase();
+    if (kindSample(fkey)) sample = kindSample(fkey);
     if (!caseTipEl) {
         caseTipEl = document.createElement('div');
         caseTipEl.style.cssText = 'position:fixed;z-index:99999;pointer-events:none;background:#1b3a6b;color:#fff;font:700 12px Nunito,sans-serif;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);max-width:320px';
         document.body.appendChild(caseTipEl);
     }
-    caseTipEl.textContent = FIELD_CASE_LABELS[mode] + ' \u2192 ' + applyCase(sample, mode);
+    caseTipEl.textContent = (FIELD_CASE_LABELS[mode] && !kindSample(fkey) ? FIELD_CASE_LABELS[mode] : 'Format') + ' \u2192 ' + applyFieldMode(fkey, sample, mode);
     const f = ed.iframeElement ? ed.iframeElement.getBoundingClientRect() : { left: 0, top: 0 };
     const r = chip.getBoundingClientRect();
     caseTipEl.style.left = Math.max(8, f.left + r.left) + 'px';
@@ -1010,8 +1019,9 @@ function showCaseTip(ed, chip) {
 
 function insertField(key, mode) {
     if (!editor) return;
-    const m = mode || fieldCase[key] || 'normal';
-    const caseAttr = (m === 'upper' || m === 'title') ? ` data-case="${m}"` : '';
+    const want = mode || fieldCase[key] || 'normal';
+    const m = isModeValid(key, want) ? want : 'normal';
+    const caseAttr = m !== 'normal' ? ` data-case="${m}"` : '';
     editor.focus();
     editor.insertContent(`<span class="ph" data-field="${escHtml(key)}"${caseAttr}>{${escHtml(key)}}</span>`);
     setDirty(true);

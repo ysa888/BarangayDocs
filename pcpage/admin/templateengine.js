@@ -468,6 +468,189 @@ export function applyCase(value, mode) {
     return s;
 }
 
+// ─────────────────────────────────────────────
+// Field display modes (set per field in the template editor, saved on the chip as data-case)
+//   text fields   → Normal / ABC / Abc
+//   age           → 32nd · 32 years old · Thirty-two · Thirty-two (32) …
+//   dates         → 5 January 1994 · Jan 5, 1994 · 01/05/1994 · 5th day of January, 1994 …
+//   day / month / year / phone have their own lists too.
+// "Normal" (no attribute) always means: exactly as the system stores it.
+// ─────────────────────────────────────────────
+const W_ONES = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve',
+    'thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
+const W_TENS = ['','','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
+const W_ORD  = ['','first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth','eleventh',
+    'twelfth','thirteenth','fourteenth','fifteenth','sixteenth','seventeenth','eighteenth','nineteenth','twentieth',
+    'twenty-first','twenty-second','twenty-third','twenty-fourth','twenty-fifth','twenty-sixth','twenty-seventh',
+    'twenty-eighth','twenty-ninth','thirtieth','thirty-first'];
+const W_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const capFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+export function numberToWords(n) {
+    n = Math.floor(Number(n));
+    if (!Number.isFinite(n) || n < 0 || n > 999999) return String(n);
+    if (n < 20) return W_ONES[n];
+    if (n < 100) return W_TENS[Math.floor(n / 10)] + (n % 10 ? '-' + W_ONES[n % 10] : '');
+    if (n < 1000) return W_ONES[Math.floor(n / 100)] + ' hundred' + (n % 100 ? ' ' + numberToWords(n % 100) : '');
+    return numberToWords(Math.floor(n / 1000)) + ' thousand' + (n % 1000 ? ' ' + numberToWords(n % 1000) : '');
+}
+
+const wholeNumber = (v) => { const m = /^\d+/.exec(String(v ?? '').trim()); return m ? parseInt(m[0], 10) : NaN; };
+
+function parseAnyDate(v) {
+    const s = String(v ?? '').trim();
+    if (!s) return null;
+    let y, m, d;
+    const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+    if (iso) { y = +iso[1]; m = +iso[2]; d = +iso[3]; }
+    else {
+        const dt = new Date(s);
+        if (isNaN(dt.getTime())) return null;
+        y = dt.getFullYear(); m = dt.getMonth() + 1; d = dt.getDate();
+    }
+    return (y && m >= 1 && m <= 12 && d) ? { y, m, d } : null;
+}
+
+function formatAgeMode(v, mode) {
+    const n = wholeNumber(v);
+    if (!Number.isFinite(n) || String(v).trim() !== String(n)) return String(v ?? '');   // '—' / free text stays
+    const yrs = `year${n === 1 ? '' : 's'}`;
+    switch (mode) {
+        case 'ordinal':    return ordinal(n);
+        case 'years':      return `${n} ${yrs} old`;
+        case 'yearsOfAge': return `${n} ${yrs} of age`;
+        case 'words':      return capFirst(numberToWords(n));
+        case 'wordsYears': return `${capFirst(numberToWords(n))} ${yrs} old`;
+        case 'wordsNum':   return `${capFirst(numberToWords(n))} (${n})`;
+        default:           return String(v);
+    }
+}
+
+function formatDateMode(v, mode) {
+    const p = parseAnyDate(v);
+    if (!p) return String(v ?? '');
+    const { y, m, d } = p;
+    const mm = String(m).padStart(2, '0'), dd = String(d).padStart(2, '0'), month = W_MONTHS[m - 1];
+    switch (mode) {
+        case 'dmy':       return `${d} ${month} ${y}`;
+        case 'short':     return `${month.slice(0, 3)} ${d}, ${y}`;
+        case 'numeric':   return `${mm}/${dd}/${y}`;
+        case 'numericDM': return `${dd}/${mm}/${y}`;
+        case 'iso':       return `${y}-${mm}-${dd}`;
+        case 'ordinal':   return `${ordinal(d)} day of ${month}, ${y}`;
+        case 'upper':     return `${month.toUpperCase()} ${d}, ${y}`;
+        case 'monthYear': return `${month} ${y}`;
+        default:          return String(v);
+    }
+}
+
+function formatDayMode(v, mode) {
+    const n = wholeNumber(v);
+    if (!Number.isFinite(n)) return String(v ?? '');
+    switch (mode) {
+        case 'number':       return String(n);
+        case 'words':        return capFirst(numberToWords(n));
+        case 'ordinalWords': return capFirst(W_ORD[n] || ordinal(n));
+        default:             return String(v);
+    }
+}
+
+function formatYearMode(v, mode) {
+    const n = wholeNumber(v);
+    if (!Number.isFinite(n)) return String(v ?? '');
+    switch (mode) {
+        case 'short': return String(n % 100).padStart(2, '0');
+        case 'words': return capFirst(numberToWords(n));
+        default:      return String(v);
+    }
+}
+
+function formatMonthMode(v, mode) {
+    const s = String(v ?? '').trim();
+    const idx = W_MONTHS.findIndex(mn => mn.toLowerCase() === s.toLowerCase());
+    if (idx < 0) return s;
+    switch (mode) {
+        case 'short':   return W_MONTHS[idx].slice(0, 3);
+        case 'upper':   return W_MONTHS[idx].toUpperCase();
+        case 'number':  return String(idx + 1);
+        case 'number2': return String(idx + 1).padStart(2, '0');
+        default:        return s;
+    }
+}
+
+function formatPhoneMode(v, mode) {
+    const raw = String(v ?? '').trim();
+    let core = raw.replace(/\D/g, '');
+    if (core.startsWith('63')) core = core.slice(2); else if (core.startsWith('0')) core = core.slice(1);
+    if (core.length !== 10) return raw;          // not a PH mobile number → leave alone
+    const [a, b, c] = [core.slice(0, 3), core.slice(3, 6), core.slice(6)];
+    switch (mode) {
+        case 'spaced':   return `0${a} ${b} ${c}`;
+        case 'dashed':   return `0${a}-${b}-${c}`;
+        case 'intl':     return `+63 ${a} ${b} ${c}`;
+        case 'intlDash': return `+63-${a}-${b}-${c}`;
+        default:         return raw;
+    }
+}
+
+// What kind of value each placeholder holds → which modes it offers
+export function fieldKind(key) {
+    const k = String(key || '');
+    if (k === 'age' || k === 'resident.age') return 'age';
+    if (k === 'birthdate' || k === 'issue_date' || k === 'expiration_date') return 'date';
+    if (k === 'issue_day')   return 'day';
+    if (k === 'issue_month') return 'month';
+    if (k === 'issue_year')  return 'year';
+    if (/contact|phone|mobile/i.test(k)) return 'phone';
+    if (k === 'qr_code') return 'none';
+    return 'text';
+}
+
+const KIND_MODES = {
+    text:  ['upper', 'title'],
+    age:   ['ordinal', 'years', 'yearsOfAge', 'words', 'wordsYears', 'wordsNum'],
+    date:  ['dmy', 'short', 'numeric', 'numericDM', 'iso', 'ordinal', 'upper', 'monthYear'],
+    day:   ['number', 'words', 'ordinalWords'],
+    month: ['short', 'upper', 'number', 'number2'],
+    year:  ['short', 'words'],
+    phone: ['spaced', 'dashed', 'intl', 'intlDash'],
+    none:  []
+};
+const KIND_SAMPLE = { age: '32', date: 'January 5, 1994', day: '11th', month: 'May', year: '2026', phone: '09171234567' };
+const TEXT_LABELS = { upper: 'ABC', title: 'Abc' };
+
+/** Example input used to preview formats for this field ('' for plain text fields). */
+export const kindSample = (key) => KIND_SAMPLE[fieldKind(key)] || '';
+
+export function isModeValid(key, mode) {
+    return !!mode && (KIND_MODES[fieldKind(key)] || []).includes(mode);
+}
+
+/** Convert a stored value using the chosen mode. A mode that doesn't belong to this field → value unchanged. */
+export function applyFieldMode(key, value, mode) {
+    if (!isModeValid(key, mode)) return String(value ?? '');
+    switch (fieldKind(key)) {
+        case 'text':  return applyCase(value, mode);
+        case 'age':   return formatAgeMode(value, mode);
+        case 'date':  return formatDateMode(value, mode);
+        case 'day':   return formatDayMode(value, mode);
+        case 'month': return formatMonthMode(value, mode);
+        case 'year':  return formatYearMode(value, mode);
+        case 'phone': return formatPhoneMode(value, mode);
+        default:      return String(value ?? '');
+    }
+}
+
+/** Dropdown options for one field: [{ value, label }], first = Normal. Labels are live examples. */
+export function fieldModes(key, sample) {
+    const kind = fieldKind(key);
+    const out = [{ value: 'normal', label: 'Normal' }];
+    (KIND_MODES[kind] || []).forEach(m => {
+        out.push({ value: m, label: kind === 'text' ? TEXT_LABELS[m] : applyFieldMode(key, KIND_SAMPLE[kind] || sample, m) });
+    });
+    return out;
+}
+
 function fillChip(chip, key, value) {
     const token = '{' + key + '}';
     const nodes = textNodesOf(chip);
@@ -588,7 +771,7 @@ export function renderTemplateHtml(html, values, opts = {}) {
             }
             return;
         }
-        fillChip(chip, key, applyCase(valueFor(key), chip.getAttribute('data-case')));
+        fillChip(chip, key, applyFieldMode(key, valueFor(key), chip.getAttribute('data-case')));
         removeFieldUnderline(chip, root);
         chip.classList.remove('ph');
         chip.removeAttribute('data-field');
