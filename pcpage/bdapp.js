@@ -1077,6 +1077,7 @@ const DOC_TOP_K        = 4;       // sections sent to the model
 const DOC_MIN_COVERAGE = 0.34;    // share of the question's (weighted) words a section must contain
 const DOC_TIMEOUT_MS   = 30000;
 const DOC_ENRICH       = true;    // true = a matched Q&A answer also gets an AI "Additional info" section from documents (set false to turn off)
+const DOC_GENERAL_FALLBACK = true;   // true = a question nothing else covers gets a short, labelled general AI answer (official matters are refused); false = old "no answer" reply
 const DOC_ENRICH_TIMEOUT_MS = 12000;   // if the AI add-on is slower than this, the normal Q&A answer is shown alone
 let docCache = null, docLoadedAt = 0, docPending = null;
 
@@ -1138,6 +1139,38 @@ async function answerFromDocuments(matcher, text, official, related) {
     } finally { clearTimeout(timer); }
 }
 
+/** Nothing in the Q&A or documents covers it: a short, clearly labelled general answer. The server refuses to guess official matters (returns no answer). */
+async function answerGeneral(text) {
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), DOC_TIMEOUT_MS);
+    try {
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch(DOC_ANSWER_URL, {
+            method: 'POST', signal: ctrl.signal,
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+            body: JSON.stringify({ question: String(text).slice(0, CHAT_MAX_LEN), general: true })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+        if (!data.answer) return null;
+        return { reply: String(data.answer).trim() + '\n\nAI-generated general answer, not official barangay information. For official matters, please contact the barangay office.',
+                 answered: true, sources: [], choices: [], choicesLabel: '', kind: 'answer' };
+    } catch (e) {
+        console.warn('General AI answer failed:', e);
+        return null;
+    } finally { clearTimeout(timer); }
+}
+
+/** Greetings, thanks and "no answer" replies: the fixed reply first, then a short AI "More help" section. Any failure = the fixed reply alone. */
+async function mixPlain(matcher, index, question, fixed) {
+    if (!DOC_ENRICH) return fixed;
+    const titles = Array.from(index.byId.values()).map(e => e.question).filter(Boolean)
+        .sort(() => Math.random() - 0.5).slice(0, 6);
+    const topics = titles.length ? [{ source: 'FAQ topics', text: 'Questions this assistant can answer:\n- ' + titles.join('\n- ') }] : [];
+    const extra = await answerFromDocuments(matcher, question, fixed.reply, topics);
+    if (!extra || !extra.reply) return fixed;
+    return { ...fixed, reply: fixed.reply + '\n\n' + extra.reply, sources: (fixed.sources || []).concat(extra.sources) };
+}
+
 /** The official Q&A answer first, then an AI "More help" section (documents + related FAQs). Any failure = the Q&A answer alone. */
 async function mixWithAI(matcher, index, entry, question, fixed) {
     if (!DOC_ENRICH) return fixed;
@@ -1153,10 +1186,10 @@ async function answerMessage(text) {
     const { matcher, index } = await loadKnowledge();
     const m = matcher.matchMessage(index, text);
 
-    if (m.kind === 'greeting') return { reply: matcher.GREETING_REPLY, answered: false, sources: [], kind: 'greeting' };
+    if (m.kind === 'greeting') return mixPlain(matcher, index, text, { reply: matcher.GREETING_REPLY, answered: false, sources: [], kind: 'greeting' });
 
     // "thank you" / "salamat": friendly reply, and the chat may follow it with a star rating
-    if (m.kind === 'thanks') return { reply: matcher.thanksReply(), answered: true, thanks: true, sources: [], kind: 'thanks' };
+    if (m.kind === 'thanks') return mixPlain(matcher, index, text, { reply: matcher.thanksReply(), answered: true, thanks: true, sources: [], kind: 'thanks' });
 
     if (m.kind === 'answer') return mixWithAI(matcher, index, m.entry, text, { ...answerFromEntry(matcher, index, m.entry), kind: 'answer' });
 
@@ -1170,12 +1203,16 @@ async function answerMessage(text) {
     // nothing in the Q&A: try the uploaded documents before giving up
     const fromDocs = await answerFromDocuments(matcher, text);
     if (fromDocs && fromDocs.reply) return fromDocs;
+    if (DOC_GENERAL_FALLBACK && !fromDocs) {            // no document section matched either
+        const general = await answerGeneral(text);
+        if (general) return general;
+    }
 
     // nothing suitable: say so honestly and record the question for the admin
     let saved = false;
     try { await logUnansweredQuestion(matcher, text, (fromDocs && fromDocs.miss) || 'no-match'); saved = true; }
     catch (e) { console.warn('Could not save unanswered question:', e); }
-    return { reply: matcher.noAnswerReply(saved), answered: false, questionSaved: saved, sources: [], kind: 'no-match' };
+    return mixPlain(matcher, index, text, { reply: matcher.noAnswerReply(saved), answered: false, questionSaved: saved, sources: [], kind: 'no-match' });
 }
 
 /** The reply for a clicked choice: that entry's own answer, no re-matching. */
