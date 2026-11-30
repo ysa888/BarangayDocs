@@ -7,6 +7,7 @@
 
 const FIREBASE_WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || 'AIzaSyDqRAX7DEFl2r6JbDpdsEOkip3jblgRTag';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite';
+const GEMINI_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
 
 const SYSTEM = `You are the document assistant for Barangay Banicain's online document service.
 Answer the resident's QUESTION using ONLY the EXCERPTS provided.
@@ -48,12 +49,14 @@ export default async function handler(req, res) {
     if (!Array.isArray(excerpts) || !excerpts.length || excerpts.length > 6) return res.status(400).json({ error: 'Bad excerpts' });
     const context = excerpts.map((e, i) => `[${i + 1}] (${String(e && e.source || '').slice(0, 120)})\n${String(e && e.text || '').slice(0, 2000)}`).join('\n\n');
 
+    if (!GEMINI_KEY) return res.status(500).json({ error: 'Server is missing the GEMINI_API_KEY environment variable' });
+
     try {
         const generationConfig = { temperature: 0.2, maxOutputTokens: 700 };
         if (MODEL.includes('2.5')) generationConfig.thinkingConfig = { thinkingBudget: 0 };
         const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
             body: JSON.stringify({
                 systemInstruction: { parts: [{ text: SYSTEM }] },
                 contents: [{ role: 'user', parts: [{ text: `EXCERPTS:\n${context}\n\nQUESTION: ${question.trim()}` }] }],
@@ -61,11 +64,11 @@ export default async function handler(req, res) {
             })
         });
         const j = await g.json();
-        if (!g.ok) { console.error('Gemini error', g.status, JSON.stringify(j).slice(0, 300)); return res.status(502).json({ error: 'AI service error' }); }
+        if (!g.ok) { console.error('Gemini error', g.status, JSON.stringify(j).slice(0, 300)); return res.status(502).json({ error: `Gemini ${g.status} (${MODEL}): ${String(j.error && j.error.message || '').slice(0, 200)}` }); }
         const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
         return res.status(200).json({ answer: !text || /^NOT_FOUND\b/i.test(text) ? null : text });
     } catch (e) {
         console.error(e);
-        return res.status(502).json({ error: 'AI service error' });
+        return res.status(502).json({ error: 'AI call failed: ' + String(e && e.message || e).slice(0, 200) });
     }
 }
