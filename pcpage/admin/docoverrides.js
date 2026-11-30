@@ -34,6 +34,21 @@ export const DEFAULT_ADDRESS ='Barangay Banicain, Olongapo City, Zambales';
 // Free-text fields an admin may correct on a single document
 export const TEXT_KEYS = ['residentName', 'age', 'occupation', 'address', 'birthday', 'contactNumber'];
 
+// Text case an admin can choose for each of these fields, per document:
+//   normal = exactly as stored/typed · upper = ALL CAPS · title = First Letter Of Each Word Capital
+export const CASE_KEYS   = ['residentName', 'occupation', 'address'];
+export const CASE_MODES  = ['normal', 'upper', 'title'];
+export const CASE_LABELS = { normal: 'Normal case', upper: 'ALL CAPS', title: 'First Letter Capital' };
+
+export function applyCase(value, mode) {
+    const s = String(value ?? '');
+    if (mode === 'upper') return s.toUpperCase();
+    if (mode === 'title') {
+        return s.toLowerCase().replace(/(^|[\s\-'’.(\/])(\p{L})/gu, (m, sep, ch) => sep + ch.toUpperCase());
+    }
+    return s;
+}
+
 // Which certificate element each text field is painted into
 export const FIELD_EL = {
     residentName: 'dp-name',
@@ -97,6 +112,15 @@ export function effectiveValues(base, overrides) {
     TEXT_KEYS.forEach(k => {
         if (typeof o[k] === 'string' && o[k].trim() !== '') out[k] = o[k].trim();
     });
+    // chosen text case per field (applies to the final value, whether typed by the admin or taken from the profile)
+    const tc = o.textCase && typeof o.textCase === 'object' ? o.textCase : {};
+    out.textCase = {};
+    CASE_KEYS.forEach(k => {
+        if (CASE_MODES.includes(tc[k]) && tc[k] !== 'normal') {
+            out.textCase[k] = tc[k];
+            out[k] = applyCase(out[k], tc[k]);
+        }
+    });
     out.showBirthday  = o.showBirthday === true;
     out.showContact   = o.showContact === true;
     out.remarks       = typeof o.remarks === 'string' ? o.remarks.trim() : '';
@@ -112,6 +136,12 @@ export function buildOverrides(base, form) {
         const v = String(form[k] ?? '').trim();
         if (v && v !== String(base[k] ?? '')) o[k] = v;
     });
+    const tc = {};
+    CASE_KEYS.forEach(k => {
+        const m = form.textCase && form.textCase[k];
+        if (CASE_MODES.includes(m) && m !== 'normal') tc[k] = m;
+    });
+    if (Object.keys(tc).length) o.textCase = tc;
     if (form.showBirthday) o.showBirthday = true;
     if (form.showContact)  o.showContact = true;
     const r = String(form.remarks ?? '').trim();
