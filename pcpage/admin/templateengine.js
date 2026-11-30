@@ -553,7 +553,12 @@ export function sanitizeHtml(html) {
     html = String(html || '');
     const dp = typeof globalThis !== 'undefined' ? globalThis.DOMPurify : undefined;
     if (dp && typeof dp.sanitize === 'function') {
-        return dp.sanitize(html, { FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'] });
+        // DOMPurify's default URL whitelist drops blob: (the live preview of a photo picked/captured but not yet saved).
+        // Same default list + blob:, so the replacement photo survives the second sanitize in buildPages().
+        return dp.sanitize(html, {
+            FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'],
+            ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|blob):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i
+        });
     }
     // Fallback sanitizer (used when DOMPurify isn't on the page)
     const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
