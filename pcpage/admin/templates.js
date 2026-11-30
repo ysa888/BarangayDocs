@@ -21,7 +21,7 @@ import {
 import {
     PAGE_SIZES, DEFAULT_PAGE_SETTINGS, FIELD_GROUPS,
     normalizePageSettings, paperStyleObject, paperStyleString, baseCss,
-    discoverResidentFields, sampleValues, renderTemplateHtml, sanitizeHtml,
+    discoverResidentFields, sampleValues, applyCase, renderTemplateHtml, sanitizeHtml,
     defaultTemplateHtml, makeQrDataUrl, printTemplateHtml, pageGeometry,
     applyImageLayout, EDITOR_PAGE_GAP_PX, mountPages, fillEmptyParagraphs,
     TEMPLATE_FONT_CSS, PAGE_FIT_TOLERANCE_PX
@@ -484,8 +484,11 @@ function ensureEditor() {
         '.tpl-pagebreak::after{content:"Page break";position:absolute;left:0;top:-8px;font:700 10px/16px sans-serif;color:#fff;background:#2a5298;padding:0 6px;border-radius:3px;pointer-events:none}',
         '.tpl-pagebreak[data-pagebreak="blank"]::after{content:"Blank page";background:#7a5b00}',
         '.ph{background:#fff3cd;border:1px dashed #d4a017;border-radius:3px;padding:0 3px;color:#7a5b00}',
-        '.ph[data-case="upper"]::after{content:" ABC";font:800 9px sans-serif;opacity:.7}',
-        '.ph[data-case="title"]::after{content:" Abc";font:800 9px sans-serif;opacity:.7}'
+        '.ph[data-case="upper"]{background:#dbeafe;border-color:#1565c0;color:#0d47a1;text-transform:uppercase}',
+        '.ph[data-case="title"]{background:#d4edda;border-color:#28a745;color:#155724;text-transform:capitalize}',
+        '.ph[data-case]::after{margin-left:4px;padding:0 4px;border-radius:3px;font:800 8px/12px sans-serif;letter-spacing:0;text-transform:none;vertical-align:super;color:#fff}',
+        '.ph[data-case="upper"]::after{content:"ABC";background:#1565c0}',
+        '.ph[data-case="title"]::after{content:"Abc";background:#28a745}'
     ].join('\n');
 
     return tinymce.init({
@@ -613,6 +616,12 @@ function ensureEditor() {
                     onSetup: (api) => { const ch = chipAt(); api.setActive(!!ch && (ch.getAttribute('data-case') || 'normal') === m); return () => {}; }
                 })))
             });
+
+            ed.on('mouseover', (e) => {
+                const chip = e.target && e.target.closest ? e.target.closest('span.ph[data-field]') : null;
+                if (chip) showCaseTip(ed, chip); else hideCaseTip();
+            });
+            ed.on('mouseout keydown scroll', hideCaseTip);
 
             // Page-by-page layout inside the editor (visual only — stripped from saved HTML)
             ed.on('GetContent', (e) => {
@@ -838,25 +847,31 @@ function renderFieldPanel() {
         return `<div class="field-group-label">${escHtml(g.group)}</div>` +
             fields.map(f => {
                 const m = fieldCase[f.key] || 'normal';
+                const raw = String(f.sample || 'Juan A. Dela Cruz').toLowerCase();
+                const tip = `Examples (stored text: ${raw})\nNormal: ${raw}\nABC: ${applyCase(raw, 'upper')}\nAbc: ${applyCase(raw, 'title')}`;
                 const opt = (v, label) => `<option value="${v}"${m === v ? ' selected' : ''}>${label}</option>`;
                 return `
             <div class="field-row">
               <button class="field-chip" data-key="${escHtml(f.key)}" type="button" title="${escHtml(f.label)}">
                 <code>{${escHtml(f.key)}}</code><span>${escHtml(f.label)}</span>
               </button>
-              <select class="field-case" data-key="${escHtml(f.key)}" title="Text case for this field" aria-label="Text case for ${escHtml(f.label)}">
+              <select class="field-case" data-mode="${m}" data-key="${escHtml(f.key)}" title="${escHtml(tip)}" aria-label="Text case for ${escHtml(f.label)}">
                 ${opt('normal', 'Normal')}${opt('upper', 'ABC')}${opt('title', 'Abc')}
               </select>
             </div>`;
             }).join('');
     }).join('');
     host.innerHTML = html
-        ? '<p class="side-note">Pick a text case for each field before inserting it: <b>Normal</b> = as stored, <b>ABC</b> = ALL CAPS, <b>Abc</b> = First Letter Capital. To change a field already in the document, click inside it and use <b>Field case</b> in the toolbar.</p>' + html
+        ? '<p class="side-note">Pick a text case for each field: <b>Normal</b> = as stored, <b>ABC</b> = ALL CAPS (blue), <b>Abc</b> = First Letter Capital (green). It also updates that field everywhere it is already in the document. Hover the dropdown for examples. To change just one field, click inside it and use <b>Field case</b> in the toolbar.</p>' + html
         : '<p class="side-note">No fields match.</p>';
     host.querySelectorAll('.field-chip').forEach(btn =>
         btn.addEventListener('click', () => insertField(btn.dataset.key)));
     host.querySelectorAll('.field-case').forEach(sel =>
-        sel.addEventListener('change', () => { fieldCase[sel.dataset.key] = sel.value; saveFieldCase(); }));
+        sel.addEventListener('change', () => {
+            fieldCase[sel.dataset.key] = sel.value; saveFieldCase();
+            sel.dataset.mode = sel.value;
+            applyCaseToChips(sel.dataset.key, sel.value);
+        }));
 }
 
 
@@ -957,6 +972,37 @@ function normalizeChips(ed, userTriggered) {
     } finally {
         normalizingChips = false;
     }
+}
+
+// Setting a field's case in the panel also updates every copy of that field already in the document
+function applyCaseToChips(key, mode) {
+    if (!editor || !editor.getBody) return;
+    const chips = [...editor.getBody().querySelectorAll('span.ph[data-field]')].filter(c => c.getAttribute('data-field') === key);
+    if (!chips.length) return;
+    editor.undoManager.transact(() => chips.forEach(c => editor.dom.setAttrib(c, 'data-case', mode === 'normal' ? null : mode)));
+    setDirty(true);
+}
+
+// Hover a field that has a text case: small tooltip with an example (outside the document, never saved)
+let caseTipEl = null;
+function hideCaseTip() { if (caseTipEl) caseTipEl.style.display = 'none'; }
+function showCaseTip(ed, chip) {
+    const mode = chip.getAttribute('data-case');
+    if (mode !== 'upper' && mode !== 'title') { hideCaseTip(); return; }
+    let sample = '';
+    try { sample = String(sampleValues(residentExtraFields)[chip.getAttribute('data-field')] ?? ''); } catch (_) { /* no sample */ }
+    sample = (sample || 'Juan A. Dela Cruz').toLowerCase();
+    if (!caseTipEl) {
+        caseTipEl = document.createElement('div');
+        caseTipEl.style.cssText = 'position:fixed;z-index:99999;pointer-events:none;background:#1b3a6b;color:#fff;font:700 12px Nunito,sans-serif;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);max-width:320px';
+        document.body.appendChild(caseTipEl);
+    }
+    caseTipEl.textContent = FIELD_CASE_LABELS[mode] + ' \u2192 ' + applyCase(sample, mode);
+    const f = ed.iframeElement ? ed.iframeElement.getBoundingClientRect() : { left: 0, top: 0 };
+    const r = chip.getBoundingClientRect();
+    caseTipEl.style.left = Math.max(8, f.left + r.left) + 'px';
+    caseTipEl.style.top = (f.top + r.bottom + 6) + 'px';
+    caseTipEl.style.display = 'block';
 }
 
 function insertField(key, mode) {

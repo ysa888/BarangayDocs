@@ -1015,6 +1015,8 @@
     .field-row .field-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .field-case { flex: 0 0 64px; padding: 0 4px; border: 1.5px solid var(--border); border-radius: 8px; background: #fff; font: 800 11px 'Nunito', sans-serif; color: var(--text-main); cursor: pointer; }
     .field-case:focus { outline: none; border-color: var(--primary-light); }
+    .field-case[data-mode="upper"] { background: #dbeafe; border-color: #1565c0; color: #0d47a1; }
+    .field-case[data-mode="title"] { background: #d4edda; border-color: #28a745; color: #155724; }
     .ps-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .ps-grid .form-group.full { grid-column: 1 / -1; }
     .ps-title { font-size: 11px; font-weight: 800; color: var(--text-light); letter-spacing: .08em; text-transform: uppercase; margin: 14px 0 8px; }
