@@ -155,6 +155,9 @@ export function formatContact(val, mode) {
     }
 }
 
+// A replacement photo: hosted https URL (saved) or blob: URL (live preview before saving)
+export const isPhotoUrl = (v) => typeof v === 'string' && /^(https:|blob:|data:image\/)/i.test(v.trim());
+
 // Which certificate element each text field is painted into
 export const FIELD_EL = {
     residentName: 'dp-name',
@@ -243,6 +246,7 @@ export function effectiveValues(base, overrides) {
     out.remarks       = typeof o.remarks === 'string' ? o.remarks.trim() : '';
     out.textBoxes     = Array.isArray(o.textBoxes) ? o.textBoxes : [];
     out.textEdits     = Array.isArray(o.textEdits) ? o.textEdits : [];
+    out.photoUrl      = isPhotoUrl(o.photoUrl) ? o.photoUrl.trim() : '';   // replacement resident photo for this document
     return out;
 }
 
@@ -274,6 +278,7 @@ export function buildOverrides(base, form) {
     if (Array.isArray(form.textBoxes) && form.textBoxes.length) o.textBoxes = form.textBoxes;
     const edits = sanitizeEdits(form.textEdits);
     if (edits.length) o.textEdits = edits;
+    if (isPhotoUrl(form.photoUrl)) o.photoUrl = form.photoUrl.trim();
     return o;
 }
 

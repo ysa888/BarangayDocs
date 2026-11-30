@@ -245,7 +245,9 @@ export const FIELD_GROUPS = [
     {
         group: 'Special',
         fields: [
-            { key: 'qr_code', label: 'QR code (image)', sample: '[QR]' }
+            { key: 'qr_code',      label: 'QR code (image)',          sample: '[QR]' },
+            { key: 'user_profile', label: 'Resident photo (image)',   sample: '[PHOTO]' },
+            { key: 'user_id',      label: 'Valid ID picture (image)', sample: '[ID]' }
         ]
     }
 ];
@@ -300,6 +302,133 @@ export function sampleValues(extraFields = []) {
     FIELD_GROUPS.forEach(g => g.fields.forEach(f => { out[f.key] = f.sample; }));
     extraFields.forEach(f => { out[f.key] = f.sample; });
     return out;
+}
+
+// ─────────────────────────────────────────────
+// Image placeholders ({qr_code}, {user_profile}, {user_id})
+// These are replaced with an <img>, not with text.
+// ─────────────────────────────────────────────
+export const IMAGE_FIELDS = {
+    qr_code:      { w: 100, h: 100, alt: 'QR Code',        fit: 'contain' },
+    user_profile: { w: 96,  h: 96,  alt: 'Resident photo', fit: 'cover'   },   // ~1x1 photo
+    user_id:      { w: 240, h: 150, alt: 'Valid ID',       fit: 'contain' }    // ID card shape
+};
+export const isImageField = (key) => Object.prototype.hasOwnProperty.call(IMAGE_FIELDS, key);
+
+// Field names to look for on residents/{uid} (and requests/{id}). ADD YOUR REAL FIELD NAMES HERE.
+const PROFILE_IMG_KEYS = ['faceUrl', 'profileUrl', 'profilePhoto', 'profilePhotoUrl', 'profileImage', 'profileImageUrl', 'photoURL', 'photoUrl', 'photo', 'selfie', 'selfieUrl', 'avatar', 'requestPhotoUrl'];
+const ID_IMG_KEYS      = ['validId', 'validIdUrl', 'validIdPhoto', 'idImage', 'idImageUrl', 'idPhoto', 'idPhotoUrl', 'idFront', 'idFrontUrl', 'idUrl'];
+const SAFE_IMG_URL_RE  = /^(https?:|data:image\/|blob:)/i;
+
+function firstImageUrl(keys, ...sources) {
+    for (const src of sources) {
+        for (const k of keys) {
+            const v = src && src[k];
+            if (typeof v === 'string' && SAFE_IMG_URL_RE.test(v.trim())) return v.trim();
+        }
+    }
+    return '';
+}
+
+// Fallback: any field that looks like a face/profile photo (ID images are skipped)
+function guessProfileImage(...sources) {
+    for (const src of sources) {
+        if (!src) continue;
+        for (const k of Object.keys(src)) {
+            const v = src[k];
+            if (/face|selfie|profile|avatar|photo/i.test(k) && !/(^|[^a-z])id([^a-z]|$)|validid|govid|idcard|idphoto/i.test(k)
+                && typeof v === 'string' && SAFE_IMG_URL_RE.test(v.trim())) return v.trim();
+        }
+    }
+    return '';
+}
+
+/**
+ * Real image URLs for one request → pass as opts.images to renderTemplateHtml / mountPages / printTemplateHtml.
+ * @param {object} request   requests/{id} data
+ * @param {object} resident  residents/{uid} data
+ */
+export function buildImages(request, resident) {
+    return {
+        user_profile: firstImageUrl(PROFILE_IMG_KEYS, resident, request) || guessProfileImage(resident, request),
+        user_id:      firstImageUrl(ID_IMG_KEYS, resident, request)
+    };
+}
+
+// ---- Picture frames -------------------------------------------------------------------------
+// Image fields are inserted as a real <img data-img-field="key"> box. It can be resized, moved, set
+// "behind / in front of text" like any image, and the picture inside is fitted with the options below.
+export const FRAME_FITS   = { cover: 'Fill frame (auto-crop)', contain: 'Fit inside (no crop)', fill: 'Stretch to frame', 'scale-down': 'Shrink only (never enlarge)' };
+export const FRAME_FOCUS  = { center: 'Center', top: 'Top (keeps faces)', bottom: 'Bottom', left: 'Left', right: 'Right' };
+export const FRAME_SHAPES = { square: 'Square corners', rounded: 'Rounded', circle: 'Circle / oval' };
+export const FRAME_BORDERS = { none: 'No border', thin: 'Thin border', thick: 'Thick border' };
+
+const FOCUS_CSS  = { center: '50% 50%', top: '50% 0%', bottom: '50% 100%', left: '0% 50%', right: '100% 50%' };
+const SHAPE_CSS  = { square: '0', rounded: '8px', circle: '50%' };
+const BORDER_CSS = { none: '0', thin: '1px solid #333', thick: '3px solid #333' };
+
+export const isFrameImg = (img) => !!img && img.nodeType === 1 && img.hasAttribute && img.hasAttribute('data-img-field');
+
+/** Frame size in px from its style / width+height attributes (falls back to the field's default size). */
+export function frameBox(img) {
+    const cfg = IMAGE_FIELDS[img.getAttribute('data-img-field')] || { w: 100, h: 100 };
+    const px = (cssVal, attr) => {
+        const v = parseFloat(cssVal) || parseFloat(img.getAttribute(attr));
+        return v > 0 ? v : 0;
+    };
+    return { w: px(img.style.width, 'width') || cfg.w, h: px(img.style.height, 'height') || cfg.h };
+}
+
+/** Writes object-fit / object-position / shape / border onto a frame, from its data-fit / data-focus / data-shape / data-border. */
+export function applyFrameStyle(img) {
+    if (!isFrameImg(img)) return;
+    const cfg = IMAGE_FIELDS[img.getAttribute('data-img-field')] || {};
+    const fit = FRAME_FITS[img.getAttribute('data-fit')] ? img.getAttribute('data-fit') : (cfg.fit || 'cover');
+    const focus = FOCUS_CSS[img.getAttribute('data-focus')] ? img.getAttribute('data-focus') : 'center';
+    const shape = SHAPE_CSS[img.getAttribute('data-shape')] ? img.getAttribute('data-shape') : 'square';
+    const border = BORDER_CSS[img.getAttribute('data-border')] ? img.getAttribute('data-border') : 'none';
+    const st = img.style;
+    st.boxSizing = 'border-box';
+    st.maxWidth = 'none';                         // frames keep their size (the editor sets img{max-width:100%})
+    st.objectFit = fit;
+    st.objectPosition = FOCUS_CSS[focus];
+    st.borderRadius = SHAPE_CSS[shape];
+    st.border = BORDER_CSS[border];
+}
+
+/** HTML of a new, resizable picture frame for an image field. */
+export function frameHtml(key) {
+    const cfg = IMAGE_FIELDS[key];
+    if (!cfg) return '';
+    const label = key === 'qr_code' ? 'QR code' : key === 'user_id' ? 'Valid ID' : 'Resident photo';
+    const border = key === 'qr_code' ? 'none' : 'thin';
+    const b = BORDER_CSS[border] ? `border:${BORDER_CSS[border]};` : '';
+    return `<img data-img-field="${key}" data-fit="${cfg.fit}" data-focus="center" data-shape="square" data-border="${border}" ` +
+        `alt="${label}" src="${framePlaceholderSrc(key)}" ` +
+        `style="width:${cfg.w}px;height:${cfg.h}px;box-sizing:border-box;max-width:none;object-fit:${cfg.fit};object-position:50% 50%;border-radius:0;${b}vertical-align:middle;">`;
+}
+
+function svgUri(svg) { return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); }
+
+/** Picture shown inside a frame while editing / previewing (its shape shows how the fit option behaves). */
+export function framePlaceholderSrc(key) {
+    if (key === 'user_id') {
+        return svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="340" height="215"><rect width="340" height="215" fill="#eef1f7"/><rect x="18" y="22" width="92" height="118" rx="6" fill="#c9d2e6"/><circle cx="64" cy="64" r="22" fill="#9aa5bc"/><path d="M26 140c0-26 17-40 38-40s38 14 38 40z" fill="#9aa5bc"/><rect x="130" y="34" width="180" height="12" rx="4" fill="#c9d2e6"/><rect x="130" y="62" width="150" height="12" rx="4" fill="#c9d2e6"/><rect x="130" y="90" width="170" height="12" rx="4" fill="#c9d2e6"/><text x="170" y="185" font-family="Arial" font-size="20" fill="#6b7a99" text-anchor="middle">VALID ID</text></svg>');
+    }
+    if (key === 'qr_code') {
+        return svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><g fill="#1B3A6B"><rect x="14" y="14" width="56" height="56"/><rect x="130" y="14" width="56" height="56"/><rect x="14" y="130" width="56" height="56"/><rect x="84" y="84" width="14" height="14"/><rect x="112" y="98" width="14" height="14"/><rect x="140" y="126" width="14" height="14"/><rect x="98" y="140" width="14" height="14"/><rect x="154" y="154" width="32" height="32"/></g><g fill="#fff"><rect x="28" y="28" width="28" height="28"/><rect x="144" y="28" width="28" height="28"/><rect x="28" y="144" width="28" height="28"/></g></svg>');
+    }
+    return svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400" fill="#eef1f7"/><circle cx="150" cy="150" r="62" fill="#9aa5bc"/><path d="M40 400c0-96 48-150 110-150s110 54 110 150z" fill="#9aa5bc"/><text x="150" y="385" font-family="Arial" font-size="22" fill="#fff" text-anchor="middle">PHOTO</text></svg>');
+}
+
+/** Picture used when a resident has no image on file (so the frame never prints as a broken icon). */
+function missingImageSrc(label) {
+    return svgUri(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect x="2" y="2" width="196" height="196" fill="#fff" stroke="#9AA5BC" stroke-width="3" stroke-dasharray="10 8"/><text x="100" y="106" font-family="Arial" font-size="22" fill="#6b7a99" text-anchor="middle">${label}</text></svg>`);
+}
+
+/** Placeholder pictures for the admin "Preview" button. */
+export function sampleImages() {
+    return { user_profile: framePlaceholderSrc('user_profile'), user_id: framePlaceholderSrc('user_id') };
 }
 
 // ─────────────────────────────────────────────
@@ -730,7 +859,7 @@ export function fillEmptyParagraphs(root) {
  *
  * @param {string} html
  * @param {Object<string,string>} values  from buildValues()
- * @param {{qrDataUrl?:string, baseUrl?:string, missing?:string}} opts
+ * @param {{qrDataUrl?:string, images?:Object<string,string>, baseUrl?:string, missing?:string}} opts
  */
 export function renderTemplateHtml(html, values, opts = {}) {
     const missing = opts.missing ?? MISSING;
@@ -749,23 +878,42 @@ export function renderTemplateHtml(html, values, opts = {}) {
         if (n.parentElement && n.parentElement.closest('.ph[data-field]')) return;
         if (!n.nodeValue.includes('{')) return;
         n.nodeValue = n.nodeValue.replace(/\{([A-Za-z0-9_.]+)\}/g, (m, key) =>
-            (key !== 'qr_code' && key in vals) ? valueFor(key) : m);
+            (!isImageField(key) && key in vals) ? valueFor(key) : m);
+    });
+
+    // 2-pre) picture frames: <img data-img-field="key"> → real picture (size, position, fit stay as designed)
+    root.querySelectorAll('img[data-img-field]').forEach(img => {
+        const key = img.getAttribute('data-img-field');
+        const cfg = IMAGE_FIELDS[key];
+        if (!cfg) { img.remove(); return; }
+        const src = key === 'qr_code' ? opts.qrDataUrl : (opts.images || {})[key];
+        // size the admin chose (saved as data-w / data-h by the editor) wins over the field's default size
+        const dw = parseFloat(img.getAttribute('data-w')), dh = parseFloat(img.getAttribute('data-h'));
+        if (!img.style.width && !img.getAttribute('width')) img.style.width = (dw > 0 ? dw : cfg.w) + 'px';
+        if (!img.style.height && !img.getAttribute('height')) img.style.height = (dh > 0 ? dh : cfg.h) + 'px';
+        img.setAttribute('src', src || missingImageSrc(key === 'user_profile' ? 'No photo' : key === 'user_id' ? 'No ID image' : 'QR'));
+        if (!img.getAttribute('alt')) img.setAttribute('alt', cfg.alt);
+        applyFrameStyle(img);
+        ['data-img-field', 'data-fit', 'data-focus', 'data-shape', 'data-border'].forEach(a => img.removeAttribute(a));
     });
 
     // 2) placeholder chips
     root.querySelectorAll('.ph[data-field]').forEach(chip => {
         const key = chip.getAttribute('data-field');
-        if (key === 'qr_code') {
-            if (opts.qrDataUrl) {
+        if (isImageField(key)) {
+            const cfg = IMAGE_FIELDS[key];
+            const src = key === 'qr_code' ? opts.qrDataUrl : (opts.images || {})[key];
+            if (src) {
                 const img = doc.createElement('img');
-                img.setAttribute('src', opts.qrDataUrl);
-                img.setAttribute('alt', 'QR Code');
-                img.setAttribute('width', '100');
-                img.setAttribute('height', '100');
-                img.setAttribute('style', 'display:inline-block;vertical-align:middle;width:100px;height:100px;');
+                img.setAttribute('src', src);
+                img.setAttribute('alt', cfg.alt);
+                img.setAttribute('width', String(cfg.w));
+                img.setAttribute('height', String(cfg.h));
+                img.setAttribute('style', `display:inline-block;vertical-align:middle;width:${cfg.w}px;height:${cfg.h}px;object-fit:${cfg.fit};`);
                 chip.replaceWith(img);
             } else {
-                chip.textContent = valueFor('reference_no');
+                // no picture available → QR falls back to the reference no., photos to a short note
+                chip.textContent = key === 'qr_code' ? valueFor('reference_no') : (key === 'user_profile' ? 'No photo' : 'No ID image');
                 chip.classList.remove('ph');
                 chip.removeAttribute('data-field');
             }
@@ -841,6 +989,17 @@ function pageBorderCss(s) {
 }
 
 /** CSS for the paged view (screen preview + print window). */
+/** Boxes / shapes inserted from the template editor. Needed here too, or they collapse to nothing in preview and print. */
+function shapeCss(sel) {
+    return [
+        `${sel} .tpl-textbox{display:block;box-sizing:border-box;min-height:42px;padding:8px 10px;border:1px solid #777;margin:6px 0}`,
+        `${sel} .tpl-section-box{display:block;box-sizing:border-box;padding:10px;border:1px solid #777;margin:8px 0}`,
+        `${sel} .tpl-shape-rect{display:inline-block;box-sizing:border-box;width:120px;height:48px;border:2px solid #16834a;background:#e9f5ee;vertical-align:middle;margin:4px}`,
+        `${sel} .tpl-shape-vline{display:inline-block;width:0;height:80px;border-left:2px solid #16834a;vertical-align:middle;margin:0 8px}`,
+        `${sel} .tpl-shape-hline{display:block;height:0;border:0;border-top:1px solid #000}`
+    ].join('');
+}
+
 export function pagedCss(settings) {
     const g = pageGeometry(settings);
     return [
@@ -852,6 +1011,7 @@ export function pagedCss(settings) {
         `:where(.tpl-page *){all:revert}`,
         baseCss('.tpl-page'),
         baseCss('.tpl-measure'),
+        shapeCss('.tpl-page'), shapeCss('.tpl-measure'),
         `.tpl-pages{display:flex;flex-direction:column;align-items:center;gap:16px}`,
         `.tpl-page{box-sizing:border-box;position:relative;isolation:isolate;overflow:hidden;flex:none;display:flex;flex-direction:column;background:#ffffff;-webkit-print-color-adjust:exact;print-color-adjust:exact}`,
         `.tpl-hdr,.tpl-ftr{flex:none;overflow:hidden;box-sizing:border-box}`,
@@ -944,6 +1104,24 @@ async function paginateHtml(html, g) {
         try { await Promise.race([d.fonts.ready, new Promise(r => setTimeout(r, 2000))]); } catch (_) { /* ignore */ }
 
         const overlayImgs = [...stage.querySelectorAll(OVERLAY_IMG_SEL)];
+        // The editor saves each free-position picture's spot as data-x / data-y / data-w, because the inline
+        // left / top / width styles can be lost on save (templates.js restoreOverlayPositions() reads them back).
+        // Do the same here, otherwise shapes such as thumbmark boxes all pile up in the page's top-left corner.
+        overlayImgs.forEach(img => {
+            const hasPos = Number.isFinite(parseFloat(img.style.left)) && Number.isFinite(parseFloat(img.style.top));
+            if (!hasPos) {
+                const x = parseFloat(img.getAttribute('data-x')), y = parseFloat(img.getAttribute('data-y'));
+                if (Number.isFinite(x) && Number.isFinite(y)) {
+                    img.style.position = 'absolute';
+                    img.style.left = x.toFixed(1) + 'px';
+                    img.style.top = y.toFixed(1) + 'px';
+                    img.style.margin = '0';
+                }
+            }
+            const w = parseFloat(img.getAttribute('data-w')), h = parseFloat(img.getAttribute('data-h'));
+            if (!(parseFloat(img.style.width) > 0) && w > 0) img.style.width = w.toFixed(1) + 'px';
+            if (!(parseFloat(img.style.height) > 0) && h > 0) img.style.height = h.toFixed(1) + 'px';
+        });
         // Editor sheets are drawn P px apart (sheet height + gap), so an image's editor `top`
         // tells us its page (k) and its position on that page (top - k*P).
         const P = g.s.margins.top * MM_PX + g.bodyH + g.s.margins.bottom * MM_PX + EDITOR_PAGE_GAP_PX;
@@ -1163,7 +1341,7 @@ export async function buildPages(renderedHtml, settings, opts = {}) {
         if (!r.enabled) return null;
         const h = (r.html || '').trim();
         if (!h) return '';
-        return renderTemplateHtml(h, opts.values || {}, { qrDataUrl: opts.qrDataUrl, baseUrl: opts.baseUrl });
+        return renderTemplateHtml(h, opts.values || {}, { qrDataUrl: opts.qrDataUrl, images: opts.images, baseUrl: opts.baseUrl });
     };
     const hdr = region(s.header);
     const ftr = region(s.footer);
@@ -1286,7 +1464,17 @@ export function applyImageLayout(img, mode, pos = {}) {
     if (pos.repeat === true) img.setAttribute('data-repeat', '1');
     else if (pos.repeat === false) img.removeAttribute('data-repeat');
 
-    if (Number.isFinite(pos.width) && pos.width > 0) {
+    if (isFrameImg(img)) {
+        // picture frame: always an explicit box (width AND height)
+        const box = frameBox(img);
+        const w = Number.isFinite(pos.width) && pos.width > 0 ? pos.width : box.w;
+        const h = Number.isFinite(pos.height) && pos.height > 0 ? pos.height : box.h;
+        img.removeAttribute('width');
+        img.removeAttribute('height');
+        st.width = Math.round(w) + 'px';
+        st.height = Math.round(h) + 'px';
+        applyFrameStyle(img);
+    } else if (Number.isFinite(pos.width) && pos.width > 0) {
         img.removeAttribute('width');
         img.removeAttribute('height');
         st.width = Math.round(pos.width) + 'px';

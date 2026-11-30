@@ -31,6 +31,8 @@ import {
 } from "./docoverrides.js";
 import { applyEdits, resetEdits, readRun } from "./doctextedit.js";
 import * as paper from "./docpaper.js";
+import { fileToPhotoBlob, openCamera, uploadPhoto } from "./docphoto.js";
+import { buildImages } from "./templateengine.js";
 
 // ---------------------------------------------
 // Firebase (reuses the existing default app if adminrequests.js
@@ -67,6 +69,9 @@ const S = {
     edits: new Map(),   // free-text edits made on the paper (run number → {i, from, to})
     snapshot: '',       // JSON of overrides when edit mode started (dirty check)
     usedKeys: null,     // FIELDS keys the saved template uses (null = no template → show all)
+    hasPhoto: false,    // the saved template has a resident-photo frame
+    photoUrl: '',       // replacement photo for this document ('' = registered photo); may be a blob: URL until saved
+    photoBlob: null,    // picked / captured picture waiting to be uploaded on Save
     zoom: 1,
     prevMaxWidth: ''
 };
@@ -138,6 +143,10 @@ function injectUI() {
     .dpe-tb-tools button { min-width:34px; height:34px; padding:0 8px; border:1.5px solid var(--border,#D0DCF0); border-radius:8px; background:#fff; color:var(--primary,#1B3A6B); font-family:'Nunito',sans-serif; font-size:13px; font-weight:800; cursor:pointer; }
     .dpe-tb-tools button.on { background:#1B3A6B; color:#fff; border-color:#1B3A6B; }
     .dpe-tb-tools button.del { color:#DC3545; border-color:#F5C6CB; }
+    .dpe-photo { display:flex; gap:12px; align-items:center; }
+    .dpe-photo img { width:64px; height:64px; object-fit:cover; border-radius:8px; border:1.5px solid var(--border,#D0DCF0); background:#EEF2F9; flex-shrink:0; }
+    .dpe-photo-btns { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+    .dpe-photo-btns .dpe-btn { height:34px; padding:0 12px; }
     .dpe-note { font-size:12px; font-weight:700; color:#664D03; background:#FFF3CD; border-radius:8px; padding:8px 12px; margin-bottom:12px; }
     .dpe-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 12px; }
     .dpe-field { display:flex; flex-direction:column; min-width:0; }
@@ -200,6 +209,19 @@ function injectUI() {
                     <input type="checkbox" id="dpe-${f.toggle}"> Show on document</label>` : ''}
                 ${f.key === 'address' ? `<button type="button" class="dpe-link" id="dpe-use-profile-address" style="display:none;">Use address from resident profile</button>` : ''}
             </div>`).join('')}
+            <div class="dpe-field wide" data-key="photo" hidden>
+                <label>Profile photo</label>
+                <div class="dpe-photo">
+                    <img id="dpe-photo-thumb" alt="Profile photo">
+                    <div class="dpe-photo-btns">
+                        <button type="button" class="dpe-btn" id="dpe-photo-upload">⬆ Upload</button>
+                        <button type="button" class="dpe-btn" id="dpe-photo-camera">📷 Camera</button>
+                        <button type="button" class="dpe-link" id="dpe-photo-reset" style="display:none;">Use registered photo</button>
+                    </div>
+                    <input type="file" id="dpe-photo-file" accept="image/*" hidden>
+                </div>
+                <div class="dpe-hint" id="dpe-photo-hint" style="color:#6B7A99;"></div>
+            </div>
             <div class="dpe-field wide" data-key="remarks">
                 <label for="dpe-remarks">Additional Remarks (printed on the document)</label>
                 <textarea id="dpe-remarks" maxlength="500" placeholder="Optional"></textarea>
@@ -242,6 +264,19 @@ function injectUI() {
         const a = profileAddress(S.resident);
         if (a) { $('dpe-address').value = a; onFormInput(); }
     });
+
+    // --- profile photo (upload / camera) ---
+    $('dpe-photo-upload').addEventListener('click', () => $('dpe-photo-file').click());
+    $('dpe-photo-file').addEventListener('change', async (e) => {
+        const f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!f) return;
+        try { setPhoto(await fileToPhotoBlob(f)); showMsg(''); } catch (err) { showMsg(err.message || String(err)); }
+    });
+    $('dpe-photo-camera').addEventListener('click', async () => {
+        try { const b = await openCamera(); if (b) { setPhoto(b); showMsg(''); } } catch (err) { showMsg(err.message || String(err)); }
+    });
+    $('dpe-photo-reset').addEventListener('click', () => setPhoto(null));
 
     // --- text-box toolbar ---
     $('dpe-tb-add').addEventListener('click', () => paper.addBox());
@@ -341,11 +376,13 @@ function extractTemplateKeys(html) {
 }
 
 async function loadUsedFields(documentType) {
+    S.hasPhoto = false;
     try {
         const snap = await getDocs(query(collection(db, 'documentTemplates'), where('documentName', '==', documentType), limit(1)));
         if (snap.empty) return null;
         const html = snap.docs[0].data().html || '';
         if (!html) return null;
+        S.hasPhoto = /user_profile/.test(html);
         const keys = extractTemplateKeys(html);
         const used = new Set();
         Object.entries(FIELD_ALIASES).forEach(([fieldKey, aliases]) => {
@@ -364,6 +401,7 @@ function applyFieldVisibility() {
     const used = S.usedKeys;
     document.querySelectorAll('#dp-edit-panel .dpe-field[data-key]').forEach(n => {
         const k = n.dataset.key;
+        if (k === 'photo') { n.hidden = !S.hasPhoto; return; }     // only when the template has a photo frame
         // remarks is always available; "show on document" toggles live inside their field
         n.hidden = !!used && k !== 'remarks' && k !== 'textboxes' && !used.has(k);
     });
@@ -491,6 +529,9 @@ function fillForm(values) {
     $('dpe-showContact').checked  = !!values.showContact;
     $('dpe-remarks').value        = values.remarks || '';
     paper.setBoxes(values.textBoxes || []);
+    S.photoUrl = values.photoUrl || '';
+    S.photoBlob = null;
+    updatePhotoUI();
     S.edits = new Map((values.textEdits || []).map(e => [e.i, { ...e }]));
 }
 
@@ -501,6 +542,7 @@ function readForm() {
     f.showContact  = $('dpe-showContact').checked;
     f.remarks      = $('dpe-remarks').value;
     f.textBoxes    = paper.getBoxes();
+    f.photoUrl     = S.photoUrl;
     f.textEdits    = [...S.edits.values()].sort((a, b) => a.i - b.i);
     return f;
 }
@@ -739,6 +781,8 @@ function exitSplit() {
 }
 
 function exitEditUI() {
+    if (S.photoUrl.startsWith('blob:')) URL.revokeObjectURL(S.photoUrl);
+    S.photoUrl = ''; S.photoBlob = null;
     exitSplit();
     S.editing = false;
     paper.setEditing(false);
@@ -759,8 +803,29 @@ function cancelEdit(confirmIfDirty) {
     setEditButton(EDITABLE_STATUSES.includes(r?.status) ? 'enabled' : 'hidden');
 }
 
+// A new photo (picked or captured) shows on the paper right away; it is uploaded when the admin presses Save Changes
+function setPhoto(blob) {
+    if (S.photoUrl.startsWith('blob:')) URL.revokeObjectURL(S.photoUrl);
+    S.photoBlob = blob || null;
+    S.photoUrl = blob ? URL.createObjectURL(blob) : '';
+    updatePhotoUI();
+    onFormInput();
+}
+
+function updatePhotoUI() {
+    const img = $('dpe-photo-thumb');
+    if (!img) return;
+    const registered = (S.request || S.resident) ? buildImages(S.request || {}, S.resident || {}).user_profile : '';
+    const src = S.photoUrl || registered;
+    if (src) img.src = src; else img.removeAttribute('src');
+    $('dpe-photo-reset').style.display = S.photoUrl ? '' : 'none';
+    const h = $('dpe-photo-hint');
+    if (h) h.textContent = S.photoUrl ? (S.photoBlob ? 'New photo — uploaded when you press Save Changes.' : 'Custom photo for this document only.')
+                                       : (registered ? 'Using the resident’s registered photo.' : 'No registered photo on file.');
+}
+
 function resetToOriginal() {
-    fillForm({ ...S.base, showBirthday: false, showContact: false, remarks: '', textBoxes: [], textEdits: [] });
+    fillForm({ ...S.base, showBirthday: false, showContact: false, remarks: '', textBoxes: [], textEdits: [], photoUrl: '' });
     onFormInput();
 }
 
@@ -802,6 +867,11 @@ async function saveEdits() {
     btn.disabled = true; btn.textContent = 'Saving…';
     showMsg('');
     try {
+        if (S.photoBlob) {                       // upload the new photo first; only the hosted URL is saved
+            btn.textContent = 'Uploading photo…';
+            overrides.photoUrl = await uploadPhoto(S.photoBlob, reqId);
+            btn.textContent = 'Saving…';
+        }
         const ref = doc(db, 'requests', reqId);
         if (Object.keys(overrides).length === 0) {
             await updateDoc(ref, {

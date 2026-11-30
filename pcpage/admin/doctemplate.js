@@ -23,7 +23,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
 import {
     DEFAULT_PAGE_SETTINGS, normalizePageSettings, buildValues, renderTemplateHtml,
-    buildPages, printTemplateHtml, makeQrDataUrl, snapBottomArt
+    buildPages, printTemplateHtml, makeQrDataUrl, snapBottomArt, buildImages
 } from "./templateengine.js";
 import { TEXT_KEYS, baseValues, formatDob, setTemplatePainter, keyForAlias, INLINE_KEYS } from "./docoverrides.js";
 import { transformHtml } from "./doctextedit.js";
@@ -171,6 +171,7 @@ export function overridesFromPaintValues(values, base) {
     if (v.showContact)  ov.showContact = true;
     const r = String(v.remarks ?? '').trim();
     if (r) ov.remarks = r;
+    if (typeof v.photoUrl === 'string' && v.photoUrl) ov.photoUrl = v.photoUrl;               // replacement resident photo
     if (Array.isArray(v.textEdits) && v.textEdits.length) ov.textEdits = v.textEdits;   // free edits made on the paper
     if (v.editTags) ov.__tag = true;                                                      // editing: mark text runs so they can be clicked
     return ov;
@@ -195,7 +196,9 @@ export function createTemplateView(container) {
     // Synchronous part of a render: values + final HTML for the given overrides
     function compose(ov) {
         const vals = applyOverridesToValues(st.baseVals, ov);
-        const opts = { qrDataUrl: st.qr, baseUrl: document.baseURI };
+        // an admin-chosen photo for this document replaces the resident's registered photo
+        const images = ov?.photoUrl ? { ...st.images, user_profile: ov.photoUrl } : st.images;
+        const opts = { qrDataUrl: st.qr, images, baseUrl: document.baseURI };
         const raw = renderTemplateHtml(st.template.html, vals, opts) + buildExtraHtml(ov, vals, st.template.html);
         const edits = ov?.textEdits;
         const tagged = !!ov?.__tag;
@@ -250,7 +253,8 @@ export function createTemplateView(container) {
             // approvedAt is only a fallback for the issue date while readyAt isn't set yet
             baseVals: buildValues({ ...req, readyAt: req.readyAt || req.approvedAt || null }, res),
             docBase: baseValues(req, res),
-            qr: makeQrDataUrl(req.qrContent || req.referenceNo || 'NO-QR', 100)
+            qr: makeQrDataUrl(req.qrContent || req.referenceNo || 'NO-QR', 100),
+            images: buildImages(req, res)      // resident photo / valid ID for {user_profile} / {user_id} frames
         };
         view.active = true;
         view.container.style.display = '';

@@ -22,7 +22,9 @@ import {
     PAGE_SIZES, DEFAULT_PAGE_SETTINGS, FIELD_GROUPS,
     normalizePageSettings, paperStyleObject, paperStyleString, baseCss,
     discoverResidentFields, sampleValues, applyCase, applyFieldMode, fieldModes, isModeValid, kindSample, renderTemplateHtml, sanitizeHtml,
-    defaultTemplateHtml, makeQrDataUrl, printTemplateHtml, pageGeometry,
+    defaultTemplateHtml, makeQrDataUrl, sampleImages, printTemplateHtml, pageGeometry,
+    isImageField, frameHtml, framePlaceholderSrc, isFrameImg, frameBox, applyFrameStyle,
+    FRAME_FITS, FRAME_FOCUS, FRAME_SHAPES, FRAME_BORDERS,
     applyImageLayout, EDITOR_PAGE_GAP_PX, mountPages, fillEmptyParagraphs,
     TEMPLATE_FONT_CSS, PAGE_FIT_TOLERANCE_PX
 } from "./templateengine.js";
@@ -414,6 +416,16 @@ async function closeEditor() {
     setView('list');
 }
 
+/** TinyMCE saves data-mce-style instead of style, so copy the current style into it. */
+function commitStyles() {
+    if (!editor) return;
+    editor.getBody().querySelectorAll('[style]').forEach(n => {
+        const css = n.getAttribute('style');
+        if (css) n.setAttribute('data-mce-style', css);
+        else n.removeAttribute('data-mce-style');
+    });
+}
+
 /** Saves each free-position image's spot in data- attributes, which survive saving (inline position styles were being lost). */
 function syncOverlayData() {
     if (!editor) return;
@@ -426,26 +438,51 @@ function syncOverlayData() {
         }
         if (Number.isFinite(w)) img.setAttribute('data-w', w.toFixed(1));
     });
+    // every picture frame / shape: remember its own width AND height (so the size you set is the size that prints)
+    editor.getBody().querySelectorAll('img[data-img-field],img[data-shape-img]').forEach(img => {
+        const w = parseFloat(img.style.width), h = parseFloat(img.style.height);
+        if (w > 0) img.setAttribute('data-w', w.toFixed(1));
+        if (h > 0) img.setAttribute('data-h', h.toFixed(1));
+    });
+    commitStyles();   // make getContent() output the real, current styles
 }
 
 /** Puts behind / in-front images back at their saved spot after a template is loaded. */
 function restoreOverlayPositions() {
     if (!editor) return;
+    editor.getBody().querySelectorAll('img[data-img-field],img[data-shape-img]').forEach(img => {
+        const w = parseFloat(img.getAttribute('data-w')), h = parseFloat(img.getAttribute('data-h'));
+        if (!(parseFloat(img.style.width) > 0) && w > 0) img.style.width = w + 'px';
+        if (!(parseFloat(img.style.height) > 0) && h > 0) img.style.height = h + 'px';
+    });
     editor.getBody().querySelectorAll('img[data-layout="behind"],img[data-layout="front"]').forEach(img => {
         if (img.style.position === 'absolute') return;
         const x = parseFloat(img.getAttribute('data-x')), y = parseFloat(img.getAttribute('data-y'));
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
         const w = parseFloat(img.getAttribute('data-w'));
+        const hh = parseFloat(img.getAttribute('data-h'));
         applyImageLayout(img, img.getAttribute('data-layout'),
-            { x, y, width: w > 0 ? w : undefined, repeat: img.hasAttribute('data-repeat') });
+            { x, y, width: w > 0 ? w : undefined, height: hh > 0 ? hh : undefined, repeat: img.hasAttribute('data-repeat') });
+        if (img.hasAttribute('data-shape-img') && hh > 0) img.style.height = hh + 'px';
     });
     fillEmptyParagraphs(editor.getBody());   // blank Word lines / image-only lines keep their height
+}
+
+/** Saved templates keep frames WITHOUT a picture; the editor shows a placeholder picture inside them. */
+function frameSrcTransform(html, hydrate) {
+    if (!/data-img-field/.test(html || '')) return html;
+    const d = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+    d.body.querySelectorAll('img[data-img-field]').forEach(img => {
+        if (hydrate) img.setAttribute('src', framePlaceholderSrc(img.getAttribute('data-img-field')));
+        else img.removeAttribute('src');
+    });
+    return d.body.innerHTML;
 }
 
 function setEditorContent(html) {
     if (!editor) return;
     loadingContent = true;
-    editor.setContent(html);
+    editor.setContent(frameSrcTransform(html, true));
     restoreOverlayPositions();
     editor.undoManager?.clear();
     editor.undoManager?.add();
@@ -502,7 +539,7 @@ function ensureEditor() {
         toolbar:
             'undo redo | blocks fontfamily fontsize | bold italic underline strikethrough | forecolor backcolor | ' +
             'alignleft aligncenter alignright alignjustify | lineheight | bullist numlist outdent indent | ' +
-            'table image imglayout hr | textbox rectshape vline | newpage blankpage | casebtn placeholders fieldcase | styles | removeformat',
+            'table image imglayout hr | textbox shapes shapeprops | newpage blankpage | casebtn placeholders fieldcase | styles | removeformat',
         style_formats: [
             { title: 'Paragraph spacing: compact', selector: 'p', styles: { marginTop: '0', marginBottom: '2pt' } },
             { title: 'Paragraph spacing: normal', selector: 'p', styles: { marginTop: '0', marginBottom: '8pt' } },
@@ -526,7 +563,8 @@ function ensureEditor() {
             '.tpl-section-box{display:block;box-sizing:border-box;padding:10px;border:1px solid #777;margin:8px 0;}',
             '.tpl-shape-rect{display:inline-block;box-sizing:border-box;width:120px;height:48px;border:2px solid #16834a;background:#e9f5ee;vertical-align:middle;margin:4px;}',
             '.tpl-shape-line{display:block;border:0;border-top:1px solid #333;height:0;margin:8px 0;}',
-            '.tpl-shape-vline{display:inline-block;width:0;height:80px;border-left:2px solid #16834a;vertical-align:middle;margin:0 8px;}'
+            '.tpl-shape-vline{display:inline-block;width:0;height:80px;border-left:2px solid #16834a;vertical-align:middle;margin:0 8px;}',
+            '.tpl-shape-hline{display:block;height:0;border:0;border-top:1px solid #000;}'
         ].join('\n'),
         font_family_formats: TINYMCE_FONTS,
         font_size_formats: '8pt 9pt 10pt 11pt 12pt 13pt 14pt 16pt 18pt 20pt 22pt 24pt 28pt 32pt 36pt 48pt',
@@ -541,6 +579,7 @@ function ensureEditor() {
         // free-position images are resized with their own corner grip (TinyMCE's handles misplace them)
         object_resizing: 'img:not([data-layout=behind]):not([data-layout=front]),table',
         automatic_uploads: true,
+        images_dataimg_filter: (img) => !img.hasAttribute('data-img-field') && !img.hasAttribute('data-shape-img'),   // frame placeholders are never uploaded
         paste_data_images: true,
         images_upload_handler: (blobInfo) =>
             uploadImageBlob(blobInfo.blob(), blobInfo.filename()),
@@ -548,7 +587,7 @@ function ensureEditor() {
         file_picker_callback: pickImageFile,
         table_default_attributes: { border: '0' },
         table_default_styles: { width: '100%', 'border-collapse': 'collapse' },
-        extended_valid_elements: 'span[class|style|data-field|data-case],div[class|style|contenteditable],hr[class|style],p[class|style],td[class|style|colspan|rowspan],th[class|style|colspan|rowspan]',
+        extended_valid_elements: 'span[class|style|data-field|data-case|data-shape|contenteditable],div[class|style|contenteditable],hr[class|style],p[class|style],td[class|style|colspan|rowspan],th[class|style|colspan|rowspan]',
         setup: (ed) => {
             editor = ed;
 
@@ -569,13 +608,166 @@ function ensureEditor() {
                 text: 'Text box', tooltip: 'Insert a bordered text area',
                 onAction: () => ed.insertContent('<div class=\"tpl-textbox\" contenteditable=\"true\">Type text here</div><p></p>')
             });
-            ed.ui.registry.addButton('rectshape', {
-                text: 'Rectangle', tooltip: 'Insert a decorative rectangle',
-                onAction: () => ed.insertContent('<span class=\"tpl-shape-rect\" contenteditable=\"false\"></span>')
+            // Shapes: boxes and lines are saved with inline sizes (mm), so they look the same in the editor, preview and print.
+            const SHAPE_SEL = '.tpl-shape-rect,.tpl-shape-vline,.tpl-shape-hline';
+            const thumbHtml = (label, nb) => `<span style="display:inline-block;text-align:center;vertical-align:top;margin:4px;font-size:9pt;">` +
+                `<span class="tpl-shape-rect" data-shape="thumb" contenteditable="false" style="display:block;box-sizing:border-box;width:25mm;height:25mm;border:1px solid #000;background:transparent;margin:0 auto 2px;"></span>${label}</span>${nb ? '&nbsp;' : ''}`;
+            const twoThumbs = () => `<table border="0" style="width:100%;border-collapse:collapse;border:0;margin:6px 0;"><tbody><tr>` +
+                `<td style="width:50%;text-align:center;border:0;">${thumbHtml('')}</td>` +
+                `<td style="width:50%;text-align:center;border:0;">${thumbHtml('')}</td></tr></tbody></table><p></p>`;
+
+            // Free shapes: drawn as a small SVG picture, so they use the same "in front of text" placement as photos
+            // (drag with the move handle, exact X / Y in the Images tab, repeat, resize, saved + printed on the right page).
+            const MMPX = 96 / 25.4;
+            const FREE_DEFAULT = { thumb: { w: 25, h: 25 }, rect: { w: 60, h: 25 }, hline: { w: 60, h: 0 }, vline: { w: 0, h: 25 } };
+            const escXml = (t) => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+            const freeSvg = (k, wPx, hPx, sw, sd, fill, label) => {
+                const dash = sd === 'dashed' ? ` stroke-dasharray="${sw * 4} ${sw * 3}"` : sd === 'dotted' ? ` stroke-dasharray="${sw} ${sw * 2}"` : '';
+                const ln = `stroke="#000" stroke-width="${sw}" vector-effect="non-scaling-stroke"${dash}`;
+                const cap = (k === 'thumb' && label) ? 22 : 0;
+                const W = k === 'vline' ? sw + 2 : wPx, H = k === 'hline' ? sw + 2 : hPx + cap;
+                let inner;
+                if (k === 'hline') inner = `<line x1="0" y1="${H / 2}" x2="${W}" y2="${H / 2}" ${ln}/>`;
+                else if (k === 'vline') inner = `<line x1="${W / 2}" y1="0" x2="${W / 2}" y2="${H}" ${ln}/>`;
+                else {
+                    inner = `<rect x="${sw / 2}" y="${sw / 2}" width="${W - sw}" height="${hPx - sw}" fill="${fill === 'gray' ? '#e6e6e6' : 'none'}" ${ln}/>`;
+                    if (k === 'thumb' && label) inner += `<text x="${W / 2}" y="${hPx + 16}" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" fill="#000">${escXml(label || '')}</text>`;
+                }
+                const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${inner}</svg>`;
+                return { src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg), W, H };
+            };
+            const freeAttrs = (img, k, sw, sd, fill, label) => {
+                img.setAttribute('data-shape-img', k); img.setAttribute('data-sw', sw); img.setAttribute('data-sd', sd);
+                img.setAttribute('data-fill', fill); img.setAttribute('data-label', label || ''); img.setAttribute('alt', 'Shape');
+            };
+            const insertFreeShape = (k, label) => {
+                const d = FREE_DEFAULT[k], sw = 1;
+                const o = freeSvg(k, Math.round(d.w * MMPX), Math.round(d.h * MMPX), sw, 'solid', 'none', label);
+                ed.insertContent(`<img data-new-shape="1" src="${o.src}" style="width:${o.W}px;height:${o.H}px;">`);
+                const img = ed.getBody().querySelector('img[data-new-shape]');
+                if (!img) return;
+                img.removeAttribute('data-new-shape');
+                freeAttrs(img, k, sw, 'solid', 'none', label);
+                setImageLayout(img, 'front', { width: o.W });
+                showToast('Shape placed in front of the text. Drag its \u2725 handle to move it, or set exact X / Y in the Images tab.', 5000);
+            };
+            const openFreeShapeDialog = (img) => {
+                const k = img.getAttribute('data-shape-img');
+                const r = img.getBoundingClientRect();
+                const sw0 = parseFloat(img.getAttribute('data-sw')) || 1;
+                const label0 = img.getAttribute('data-label') || '';
+                const body = [];
+                if (k !== 'vline') body.push({ type: 'input', name: 'w', label: 'Width (mm)' });
+                if (k !== 'hline') body.push({ type: 'input', name: 'h', label: k === 'thumb' ? 'Box height (mm)' : 'Height (mm)' });
+                if (k === 'thumb') body.push({ type: 'input', name: 'label', label: 'Caption' });
+                body.push({ type: 'input', name: 'bw', label: 'Line thickness (px)' });
+                body.push({ type: 'selectbox', name: 'bs', label: 'Line style', items: [{ value: 'solid', text: 'Solid' }, { value: 'dashed', text: 'Dashed' }, { value: 'dotted', text: 'Dotted' }] });
+                if (k === 'rect' || k === 'thumb') body.push({ type: 'selectbox', name: 'fill', label: 'Fill', items: [{ value: 'none', text: 'None' }, { value: 'gray', text: 'Light gray' }] });
+                const boxH = k === 'thumb' ? Math.max(8, r.height - (label0 ? 22 : 0)) : r.height;
+                ed.windowManager.open({
+                    title: 'Shape size and border',
+                    body: { type: 'panel', items: body },
+                    initialData: { w: String(Math.round(r.width / MMPX * 10) / 10), h: String(Math.round(boxH / MMPX * 10) / 10), label: label0, bw: String(sw0), bs: img.getAttribute('data-sd') || 'solid', fill: img.getAttribute('data-fill') || 'none' },
+                    buttons: [{ type: 'cancel', text: 'Cancel' }, { type: 'submit', text: 'Apply', primary: true }],
+                    onSubmit: (api) => {
+                        const d = api.getData();
+                        const sw = num(d.bw, 1) || 1;
+                        const wPx = Math.max(8, Math.round(num(d.w, r.width / MMPX) * MMPX));
+                        const hPx = Math.max(8, Math.round(num(d.h, boxH / MMPX) * MMPX));
+                        const o = freeSvg(k, wPx, hPx, sw, d.bs, d.fill, d.label);
+                        ed.undoManager.transact(() => {
+                            img.setAttribute('src', o.src); img.removeAttribute('data-mce-src');
+                            img.style.width = o.W + 'px'; img.style.height = o.H + 'px';
+                            img.setAttribute('data-w', o.W);
+                            freeAttrs(img, k, sw, d.bs, d.fill, d.label);
+                        });
+                        afterImageChange();
+                        api.close();
+                    }
+                });
+            };
+            const currentFreeShape = () => {
+                if (selImg && selImg.hasAttribute && selImg.hasAttribute('data-shape-img') && selImg.isConnected) return selImg;
+                const n = ed.selection.getNode();
+                return n && n.nodeName === 'IMG' && n.hasAttribute('data-shape-img') ? n : null;
+            };
+            const shapeHtml = {
+                thumb: () => thumbHtml('', true),
+                signature: () => `<span style="display:inline-block;text-align:center;vertical-align:top;margin:4px;font-size:10pt;">` +
+                    `<span class="tpl-shape-hline" data-shape="signature" contenteditable="false" style="display:block;width:60mm;height:0;border-top:1px solid #000;margin:14mm auto 2px;"></span>Signature over printed name</span>&nbsp;`,
+                rect: () => `<span class="tpl-shape-rect" data-shape="rect" contenteditable="false" style="display:inline-block;box-sizing:border-box;width:60mm;height:25mm;border:1px solid #000;background:transparent;vertical-align:middle;margin:4px;"></span>&nbsp;`,
+                filled: () => `<span class="tpl-shape-rect" data-shape="filled" contenteditable="false" style="display:inline-block;box-sizing:border-box;width:60mm;height:25mm;border:1px solid #000;background:#e6e6e6;vertical-align:middle;margin:4px;"></span>&nbsp;`,
+                vline: () => `<span class="tpl-shape-vline" data-shape="vline" contenteditable="false" style="display:inline-block;width:0;height:25mm;border-left:1px solid #000;vertical-align:middle;margin:0 8px;"></span>&nbsp;`,
+                hline: () => `<span class="tpl-shape-hline" data-shape="hline" contenteditable="false" style="display:block;width:100%;height:0;border-top:1px solid #000;margin:8px 0;"></span><p></p>`
+            };
+            const shapeItems = [
+                ['thumb', 'Thumbmark box (25 mm)'], ['signature', 'Signature line'],
+                ['rect', 'Rectangle (outline)'], ['filled', 'Rectangle (light fill)'],
+                ['vline', 'Vertical line'], ['hline', 'Horizontal line']
+            ];
+            const freeItems = [['thumb', 'Thumbmark box', ''], ['rect', 'Rectangle'], ['hline', 'Horizontal line'], ['vline', 'Vertical line']];
+            ed.ui.registry.addMenuButton('shapes', {
+                text: 'Shapes', tooltip: 'Insert a thumbmark box, signature line, rectangle or line',
+                fetch: (cb) => cb([
+                    ...shapeItems.map(([k, t]) => ({ type: 'menuitem', text: t, onAction: () => ed.insertContent(shapeHtml[k]()) })),
+                    { type: 'menuitem', text: 'Two thumbmarks (left and right)', onAction: () => ed.insertContent(twoThumbs()) },
+                    { type: 'nestedmenuitem', text: 'Free position (in front of text)',
+                      getSubmenuItems: () => freeItems.map(([k, t, lab]) => ({ type: 'menuitem', text: t, onAction: () => insertFreeShape(k, lab) })) }
+                ])
             });
-            ed.ui.registry.addButton('vline', {
-                text: 'Vertical line', tooltip: 'Insert a vertical divider',
-                onAction: () => ed.insertContent('<span class=\"tpl-shape-vline\" contenteditable=\"false\"></span>')
+
+            const shapeNode = () => { const n = ed.selection.getNode(); return n && n.closest ? n.closest(SHAPE_SEL) : null; };
+            const toMm = (v, fb) => {
+                const m = /^([\d.]+)\s*(mm|px)?$/.exec(String(v || '').trim());
+                if (!m) return fb;
+                return String(Math.round((m[2] === 'px' || !m[2] ? parseFloat(m[1]) * 25.4 / 96 : parseFloat(m[1])) * 10) / 10);
+            };
+            const num = (v, fb) => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 ? n : fb; };
+            ed.ui.registry.addButton('shapeprops', {
+                text: 'Shape size', tooltip: 'Change the size, border or fill of the selected box / line',
+                onAction: () => {
+                    const fs = currentFreeShape();
+                    if (fs) { openFreeShapeDialog(fs); return; }
+                    const n = shapeNode();
+                    if (!n) { showToast('Click a shape first, then choose Shape size.', 3000); return; }
+                    const kind = n.classList.contains('tpl-shape-vline') ? 'v' : n.classList.contains('tpl-shape-hline') ? 'h' : 'r';
+                    const st = n.style;
+                    const bw = parseFloat((kind === 'v' ? st.borderLeftWidth : kind === 'h' ? st.borderTopWidth : st.borderWidth) || '1') || 1;
+                    const bs = (kind === 'v' ? st.borderLeftStyle : kind === 'h' ? st.borderTopStyle : st.borderStyle) || 'solid';
+                    const filled = kind === 'r' && st.backgroundColor && !/transparent|rgba\(0,\s*0,\s*0,\s*0\)/.test(st.backgroundColor);
+                    const par = n.parentElement;
+                    const tgt = (par && par.tagName === 'SPAN' && !par.className && par.style.display === 'inline-block') ? par : n;   // thumbmark / signature: the caption wrapper moves with the shape
+                    const body = [];
+                    body.push({ type: 'selectbox', name: 'pos', label: 'Position', items: [{ value: 'inline', text: 'In line with text' }, { value: 'left', text: 'Float left (text wraps on the right)' }, { value: 'right', text: 'Float right (text wraps on the left)' }] });
+                    if (kind !== 'v') body.push({ type: 'input', name: 'w', label: 'Width (mm)' });
+                    if (kind !== 'h') body.push({ type: 'input', name: 'h', label: 'Height (mm)' });
+                    body.push({ type: 'input', name: 'bw', label: 'Line thickness (px)' });
+                    body.push({ type: 'selectbox', name: 'bs', label: 'Line style', items: [{ value: 'solid', text: 'Solid' }, { value: 'dashed', text: 'Dashed' }, { value: 'dotted', text: 'Dotted' }] });
+                    if (kind === 'r') body.push({ type: 'selectbox', name: 'fill', label: 'Fill', items: [{ value: 'none', text: 'None' }, { value: 'gray', text: 'Light gray' }] });
+                    ed.windowManager.open({
+                        title: 'Shape size and border',
+                        body: { type: 'panel', items: body },
+                        initialData: { pos: tgt.style.cssFloat === 'left' ? 'left' : tgt.style.cssFloat === 'right' ? 'right' : 'inline', w: toMm(st.width, '60'), h: toMm(st.height, '25'), bw: String(bw), bs, fill: filled ? 'gray' : 'none' },
+                        buttons: [{ type: 'cancel', text: 'Cancel' }, { type: 'submit', text: 'Apply', primary: true }],
+                        onSubmit: (api) => {
+                            const d = api.getData();
+                            ed.undoManager.transact(() => {
+                                const line = `${num(d.bw, 1)}px ${d.bs} #000`;
+                                tgt.style.cssFloat = d.pos === 'inline' ? '' : d.pos;
+                                if (tgt !== n) tgt.style.margin = d.pos === 'left' ? '4px 12px 4px 0' : d.pos === 'right' ? '4px 0 4px 12px' : '4px';
+                                else if (kind !== 'h') n.style.margin = d.pos === 'left' ? '4px 12px 4px 0' : d.pos === 'right' ? '4px 0 4px 12px' : (kind === 'v' ? '0 8px' : '4px');
+                                if (kind !== 'v' && d.w !== undefined) st.width = `${num(d.w, 60)}mm`;
+                                if (kind !== 'h' && d.h !== undefined) st.height = `${num(d.h, 25)}mm`;
+                                if (kind === 'r') { st.border = line; st.background = d.fill === 'gray' ? '#e6e6e6' : 'transparent'; }
+                                if (kind === 'v') st.borderLeft = line;
+                                if (kind === 'h') st.borderTop = line;
+                                commitStyles();
+                            });
+                            ed.nodeChanged();
+                            api.close();
+                        }
+                    });
+                }
             });
 
             ed.ui.registry.addMenuButton('casebtn', {
@@ -710,7 +902,7 @@ function ensureEditor() {
                     drag = {
                         img: g.img, mode: g.mode, id: e.pointerId, sx: e.clientX, sy: e.clientY,
                         ox: parseFloat(g.img.style.left) || 0, oy: parseFloat(g.img.style.top) || 0,
-                        ow: g.img.getBoundingClientRect().width
+                        ow: g.img.getBoundingClientRect().width, oh: g.img.getBoundingClientRect().height
                     };
                     try { b.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
                     positionHandle();
@@ -724,8 +916,9 @@ function ensureEditor() {
                         im.style.top = (drag.oy + dy).toFixed(1) + 'px';
                     } else {
                         im.removeAttribute('width'); im.removeAttribute('height');
-                        im.style.width = Math.max(20, drag.ow + dx).toFixed(1) + 'px';
-                        im.style.height = 'auto';
+                        const nw = Math.max(20, drag.ow + dx);
+                        im.style.width = nw.toFixed(1) + 'px';
+                        im.style.height = isFrameImg(im) ? Math.max(20, nw * drag.oh / drag.ow).toFixed(1) + 'px' : 'auto';
                     }
                     positionHandle();
                 });
@@ -733,6 +926,7 @@ function ensureEditor() {
                     if (!drag) return;
                     try { b.releasePointerCapture(drag.id); } catch (_) { /* ignore */ }
                     drag = null;
+                    commitStyles();
                     ed.undoManager.add();
                     setDirty(true);
                     refreshImagePanel();
@@ -819,7 +1013,7 @@ async function uploadImageBlob(blob, filename = 'image.png') {
 /** Upload any leftover data: images (e.g. from a .docx import) and replace them with hosted URLs. */
 async function externalizeDataImages(html) {
     const doc2 = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
-    const imgs = [...doc2.body.querySelectorAll('img[src^="data:image/"]')];
+    const imgs = [...doc2.body.querySelectorAll('img[src^="data:image/"]:not([data-img-field])')];
     for (let i = 0; i < imgs.length; i++) {
         const blob = await (await fetch(imgs[i].getAttribute('src'))).blob();
         const ext = (blob.type.split('/')[1] || 'png').replace('+xml', '');
@@ -1019,6 +1213,15 @@ function showCaseTip(ed, chip) {
 
 function insertField(key, mode) {
     if (!editor) return;
+    if (isImageField(key)) {                       // QR / resident photo / valid ID → resizable picture frame
+        editor.focus();
+        editor.insertContent(frameHtml(key));
+        setDirty(true);
+        schedulePaginate();
+        scheduleImageRefresh();
+        showToast('Picture frame added. Drag its corner to resize, then use the Images tab for Fit, Shape and position.', 4500);
+        return;
+    }
     const want = mode || fieldCase[key] || 'normal';
     const m = isModeValid(key, want) ? want : 'normal';
     const caseAttr = m !== 'normal' ? ` data-case="${m}"` : '';
@@ -1331,6 +1534,7 @@ function scheduleImageRefresh() {
 }
 
 function afterImageChange() {
+    commitStyles();
     editor.undoManager.add();
     setDirty(true);
     schedulePaginate();
@@ -1363,7 +1567,7 @@ function refreshImagePanel() {
         b.type = 'button';
         b.className = 'field-chip' + (img === selImg ? ' sel' : '');
         const c = document.createElement('code');
-        c.textContent = 'Image ' + (i + 1);
+        c.textContent = isFrameImg(img) ? ({ user_profile: 'Photo frame', user_id: 'ID frame', qr_code: 'QR frame' }[img.getAttribute('data-img-field')] || 'Frame') : 'Image ' + (i + 1);
         const s = document.createElement('span');
         s.textContent = LAYOUT_LABEL[img.getAttribute('data-layout') || 'inline'] || 'In line';
         b.append(c, s);
@@ -1396,6 +1600,20 @@ function syncImageProps() {
     set('img-x', Number.isFinite(left) ? (left / MM_PX).toFixed(1) : '0');
     set('img-y', Number.isFinite(top) ? ((top - k * P) / MM_PX).toFixed(1) : '0');
     set('img-w', (selImg.getBoundingClientRect().width / MM_PX).toFixed(1));
+    const fr = ensureFramePanel();
+    if (fr) {
+        const isF = isFrameImg(selImg), isS = selImg.hasAttribute('data-shape-img');
+        fr.classList.toggle('hidden', !(isF || isS));
+        fr.style.display = (isF || isS) ? '' : 'none';
+        fr.querySelectorAll('.img-frame-only').forEach(r => { r.style.display = isF ? 'flex' : 'none'; });
+        if (isF || isS) set('img-h', (selImg.getBoundingClientRect().height / MM_PX).toFixed(1));
+        if (isF) {
+            set('img-fit', FRAME_FITS[selImg.getAttribute('data-fit')] ? selImg.getAttribute('data-fit') : 'cover');
+            set('img-focus', FRAME_FOCUS[selImg.getAttribute('data-focus')] ? selImg.getAttribute('data-focus') : 'center');
+            set('img-shape', FRAME_SHAPES[selImg.getAttribute('data-shape')] ? selImg.getAttribute('data-shape') : 'square');
+            set('img-border', FRAME_BORDERS[selImg.getAttribute('data-border')] ? selImg.getAttribute('data-border') : 'none');
+        }
+    }
     set('img-opacity', Math.round((parseFloat(selImg.style.opacity) || 1) * 100));
     const rep = el('img-repeat');
     if (rep) rep.checked = selImg.getAttribute('data-repeat') === '1';
@@ -1410,6 +1628,9 @@ function readImageProps() {
     const pos = {};
     const w = num('img-w', 0);
     if (w > 5) pos.width = w * MM_PX;
+    const isShape = selImg.hasAttribute('data-shape-img');
+    const hMm = num('img-h', 0);
+    if (isFrameImg(selImg)) { if (hMm > 5) pos.height = hMm * MM_PX; }
     if (free) {
         const P = sheetPitch();
         const page = Math.max(1, Math.round(num('img-page', 1)));
@@ -1419,9 +1640,45 @@ function readImageProps() {
         pos.repeat = !!el('img-repeat')?.checked;
     }
     setImageLayout(selImg, mode, pos);
+    if (isShape && hMm > 5) {                    // shapes (thumbmark box, rectangle...): width and height are independent
+        selImg.style.height = Math.round(hMm * MM_PX) + 'px';
+        afterImageChange();
+    }
+}
+
+/** Builds the "Picture frame" options (size / fit / focus / shape / border) inside the Images tab, once. */
+function ensureFramePanel() {
+    let box = el('img-frame');
+    if (box) return box;
+    const host = el('img-props');
+    if (!host) return null;
+    const opts = (o) => Object.entries(o).map(([v, l]) => `<option value="${v}">${escHtml(l)}</option>`).join('');
+    const row = (label, inner, cls = '') => `<label class="${cls}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0;font-size:12px;color:#5a6785">${label}${inner}</label>`;
+    const ctl = 'style="flex:0 0 58%;min-width:0;padding:5px 6px;border:1px solid #c9d2e6;border-radius:6px;font:inherit"';
+    box = document.createElement('div');
+    box.id = 'img-frame';
+    box.style.cssText = 'margin-top:10px;padding-top:8px;border-top:1px dashed #c9d2e6';
+    box.innerHTML =
+        '<div style="font-weight:700;font-size:12px;color:#1B3A6B">Picture frame</div>' +
+        row('Height (mm)', `<input id="img-h" type="number" min="5" step="0.5" ${ctl}>`) +
+        row('Picture fit', `<select id="img-fit" ${ctl}>${opts(FRAME_FITS)}</select>`, 'img-frame-only') +
+        row('Crop focus', `<select id="img-focus" ${ctl}>${opts(FRAME_FOCUS)}</select>`, 'img-frame-only') +
+        row('Shape', `<select id="img-shape" ${ctl}>${opts(FRAME_SHAPES)}</select>`, 'img-frame-only') +
+        row('Border', `<select id="img-border" ${ctl}>${opts(FRAME_BORDERS)}</select>`, 'img-frame-only') +
+        '<div style="font-size:11px;color:#8a95b0;margin-top:4px">Set the frame size (Width above + Height here), then pick how the resident\'s picture fills it. Corner-drag keeps the frame proportions.</div>';
+    host.appendChild(box);
+    el('img-h')?.addEventListener('change', readImageProps);
+    const dataSel = { 'img-fit': 'data-fit', 'img-focus': 'data-focus', 'img-shape': 'data-shape', 'img-border': 'data-border' };
+    Object.entries(dataSel).forEach(([id, attr]) => el(id)?.addEventListener('change', () => {
+        if (!selImg || !isFrameImg(selImg) || !editor) return;
+        editor.undoManager.transact(() => { selImg.setAttribute(attr, el(id).value); applyFrameStyle(selImg); });
+        afterImageChange();
+    }));
+    return box;
 }
 
 function initImagePanel() {
+    ensureFramePanel();
     ['img-layout', 'img-page', 'img-x', 'img-y', 'img-w', 'img-opacity', 'img-repeat']
         .forEach(id => el(id)?.addEventListener('change', readImageProps));
 
@@ -1475,7 +1732,7 @@ async function saveTemplate() {
     try {
         await editor.uploadImages();                    // push pasted / picked images to the image host
         syncOverlayData();
-        let html = editor.getContent();
+        let html = frameSrcTransform(editor.getContent(), false);   // frames are saved without their placeholder picture
         html = await externalizeDataImages(html);       // e.g. images that came from a .docx
         html = sanitizeHtml(html);
 
@@ -1588,17 +1845,18 @@ function ensureBaseCssTag() {
 async function openPreview() {
     if (!editor) return;
     await editor.uploadImages().catch(() => {});
+    syncOverlayData();
     ensureBaseCssTag();
     const values = sampleValues(residentExtraFields);
     const qr = makeQrDataUrl('BRY-2026-12345', 100);
     lastPreviewHtml = renderTemplateHtml(editor.getContent(), values, {
-        qrDataUrl: qr, baseUrl: APP_ROOT
+        qrDataUrl: qr, images: sampleImages(), baseUrl: APP_ROOT
     });
     const paper = el('preview-paper');
     paper.removeAttribute('style');
     paper.innerHTML = '<div style="text-align:center;color:#666;padding:24px">Preparing preview…</div>';
     el('preview-modal').classList.add('open');
-    const popts = { values, qrDataUrl: qr, baseUrl: APP_ROOT };
+    const popts = { values, qrDataUrl: qr, images: sampleImages(), baseUrl: APP_ROOT };
     await mountPages(paper, lastPreviewHtml, pageSettings, popts);   // real fixed-size pages, same as print
     el('pv-print').onclick = () => printTemplateHtml(lastPreviewHtml, pageSettings, 'Template test print', popts);
 }
@@ -3619,6 +3877,7 @@ async function exportDocx() {
     }
     try {
         await editor.uploadImages().catch(() => {});
+        syncOverlayData();
         const { html, failed } = await remoteImagesToDataUrls(editor.getContent());
 
         const mm = (v) => Math.round(v * 56.7); // mm → twips
