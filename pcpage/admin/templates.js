@@ -486,7 +486,8 @@ function ensureEditor() {
         '.ph{background:#fff3cd;border:1px dashed #d4a017;border-radius:3px;padding:0 3px;color:#7a5b00}',
         '.ph[data-case="upper"]{background:#dbeafe;border-color:#1565c0;color:#0d47a1;text-transform:uppercase}',
         '.ph[data-case="title"]{background:#d4edda;border-color:#28a745;color:#155724;text-transform:capitalize}',
-        '.ph[data-case]::after{margin-left:4px;padding:0 4px;border-radius:3px;font:800 8px/12px sans-serif;letter-spacing:0;text-transform:none;vertical-align:super;color:#fff}',
+        '.ph[data-case]{position:relative}',
+        '.ph[data-case]::after{position:absolute;right:-3px;top:-8px;padding:0 3px;border-radius:3px;font:800 7px/10px sans-serif;letter-spacing:0;text-transform:none;color:#fff;pointer-events:none}',
         '.ph[data-case="upper"]::after{content:"ABC";background:#1565c0}',
         '.ph[data-case="title"]::after{content:"Abc";background:#28a745}'
     ].join('\n');
@@ -862,7 +863,7 @@ function renderFieldPanel() {
             }).join('');
     }).join('');
     host.innerHTML = html
-        ? '<p class="side-note">Pick a text case for each field: <b>Normal</b> = as stored, <b>ABC</b> = ALL CAPS (blue), <b>Abc</b> = First Letter Capital (green). It also updates that field everywhere it is already in the document. Hover the dropdown for examples. To change just one field, click inside it and use <b>Field case</b> in the toolbar.</p>' + html
+        ? '<p class="side-note">Pick a text case for each field: <b>Normal</b> = as stored, <b>ABC</b> = ALL CAPS (blue), <b>Abc</b> = First Letter Capital (green). It is used the next time you insert that field, so you can add the same field again in a different case (set <b>Normal</b>, then click the field). To change one that is already in the document, click inside it and use <b>Field case</b> in the toolbar. Hover the dropdown for examples.</p>' + html
         : '<p class="side-note">No fields match.</p>';
     host.querySelectorAll('.field-chip').forEach(btn =>
         btn.addEventListener('click', () => insertField(btn.dataset.key)));
@@ -870,7 +871,7 @@ function renderFieldPanel() {
         sel.addEventListener('change', () => {
             fieldCase[sel.dataset.key] = sel.value; saveFieldCase();
             sel.dataset.mode = sel.value;
-            applyCaseToChips(sel.dataset.key, sel.value);
+            applyCaseToSelectedChip(sel.dataset.key, sel.value);
         }));
 }
 
@@ -974,12 +975,14 @@ function normalizeChips(ed, userTriggered) {
     }
 }
 
-// Setting a field's case in the panel also updates every copy of that field already in the document
-function applyCaseToChips(key, mode) {
-    if (!editor || !editor.getBody) return;
-    const chips = [...editor.getBody().querySelectorAll('span.ph[data-field]')].filter(c => c.getAttribute('data-field') === key);
-    if (!chips.length) return;
-    editor.undoManager.transact(() => chips.forEach(c => editor.dom.setAttrib(c, 'data-case', mode === 'normal' ? null : mode)));
+// Changing a field's case in the panel is used for the NEXT insert of that field. If the field you are inside is the
+// same one, that single field changes too. Other copies of it in the document are left alone.
+function applyCaseToSelectedChip(key, mode) {
+    if (!editor || !editor.selection) return;
+    const n = editor.selection.getNode();
+    const chip = n && n.closest ? n.closest('span.ph[data-field]') : null;
+    if (!chip || chip.getAttribute('data-field') !== key) return;
+    editor.undoManager.transact(() => editor.dom.setAttrib(chip, 'data-case', mode === 'normal' ? null : mode));
     setDirty(true);
 }
 
