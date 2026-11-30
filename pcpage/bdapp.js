@@ -1068,6 +1068,72 @@ function logChatUsage(kind) {
 
 const chatPick = (list) => list.map(c => ({ id: c.id, question: c.question }));
 
+// ── Uploaded documents (Admin > AI Knowledge > Documents) ──
+// Only used when no Q&A entry matches. The best-matching document sections are sent to the
+// server (the Gemini key stays there) and the model answers ONLY from them, or says it can't.
+const DOC_CHUNKS_COLLECTION = 'aiDocChunks';
+const DOC_ANSWER_URL   = 'https://barangaydocs-pcpage.vercel.app/api/chatbot-answer';   // same Vercel project as api/analytics-report
+const DOC_TOP_K        = 4;       // sections sent to the model
+const DOC_MIN_COVERAGE = 0.34;    // share of the question's (weighted) words a section must contain
+const DOC_TIMEOUT_MS   = 20000;
+let docCache = null, docLoadedAt = 0, docPending = null;
+
+async function loadDocChunks(matcher) {
+    if (docCache && Date.now() - docLoadedAt < KNOWLEDGE_TTL_MS) return docCache;
+    if (!docPending) {
+        docPending = (async () => {
+            const snap = await getDocs(query(collection(db, DOC_CHUNKS_COLLECTION), where('status', '==', 'approved')));
+            const chunks = snap.docs.map(d => {
+                const x = d.data();
+                return { id: d.id, docId: x.docId, name: x.docName || 'Document', text: String(x.text || ''), tokens: new Set(matcher.tokenize(x.text || '')) };
+            });
+            const df = new Map();
+            chunks.forEach(c => c.tokens.forEach(t => df.set(t, (df.get(t) || 0) + 1)));
+            docCache = { chunks, df }; docLoadedAt = Date.now();
+            return docCache;
+        })().finally(() => { docPending = null; });
+    }
+    try { return await docPending; } catch (e) { if (docCache) return docCache; throw e; }
+}
+
+function pickDocChunks(matcher, cache, text) {
+    const q = matcher.tokenize(text), N = cache.chunks.length;
+    if (!q.length || !N) return [];
+    const idf = t => Math.log(1 + N / (1 + (cache.df.get(t) || 0)));
+    const total = q.reduce((s, t) => s + idf(t), 0) || 1;
+    return cache.chunks
+        .map(ch => ({ ch, cov: q.reduce((s, t) => s + (ch.tokens.has(t) ? idf(t) : 0), 0) / total }))
+        .filter(x => x.cov >= DOC_MIN_COVERAGE)
+        .sort((a, b) => b.cov - a.cov).slice(0, DOC_TOP_K).map(x => x.ch);
+}
+
+/** A reply object, { miss } when documents were searched but the model could not answer, or null when not applicable. */
+async function answerFromDocuments(matcher, text) {
+    let picked;
+    try { picked = pickDocChunks(matcher, await loadDocChunks(matcher), text); }
+    catch (e) { console.warn('Document search unavailable:', e); return null; }
+    if (!picked.length) return null;
+
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), DOC_TIMEOUT_MS);
+    try {
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch(DOC_ANSWER_URL, {
+            method: 'POST', signal: ctrl.signal,
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+            body: JSON.stringify({ question: String(text).slice(0, CHAT_MAX_LEN), excerpts: picked.map(p => ({ source: p.name, text: p.text.slice(0, 2000) })) })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+        if (!data.answer) return { miss: 'model-no-answer' };
+        const seen = new Set(), sources = [];
+        picked.forEach(p => { if (!seen.has(p.docId)) { seen.add(p.docId); sources.push({ id: p.docId, category: 'Document', question: p.name }); } });
+        return { reply: String(data.answer).trim(), answered: true, sources, choices: [], choicesLabel: '', kind: 'answer' };
+    } catch (e) {
+        console.warn('Document answer failed:', e);
+        return null;                       // fall back to the normal "no answer" reply
+    } finally { clearTimeout(timer); }
+}
+
 /** The reply for a typed message. Same shape the old backend returned (+ `choices`). */
 async function answerMessage(text) {
     const { matcher, index } = await loadKnowledge();
@@ -1087,9 +1153,13 @@ async function answerMessage(text) {
         };
     }
 
+    // nothing in the Q&A: try the uploaded documents before giving up
+    const fromDocs = await answerFromDocuments(matcher, text);
+    if (fromDocs && fromDocs.reply) return fromDocs;
+
     // nothing suitable: say so honestly and record the question for the admin
     let saved = false;
-    try { await logUnansweredQuestion(matcher, text, 'no-match'); saved = true; }
+    try { await logUnansweredQuestion(matcher, text, (fromDocs && fromDocs.miss) || 'no-match'); saved = true; }
     catch (e) { console.warn('Could not save unanswered question:', e); }
     return { reply: matcher.noAnswerReply(saved), answered: false, questionSaved: saved, sources: [], kind: 'no-match' };
 }

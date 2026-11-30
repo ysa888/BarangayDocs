@@ -155,6 +155,7 @@ textarea{resize:vertical;min-height:110px;line-height:1.45}
       <button class="tab on" data-tab="kb">Knowledge Base <span id="kbCount"></span></button>
       <button class="tab" data-tab="un">Unanswered <span class="n" id="unCount" hidden>0</span></button>
       <button class="tab" data-tab="rt">Chat Ratings <span id="rtCount"></span></button>
+      <button class="tab" data-tab="doc">Documents <span id="docCount"></span></button>
     </div>
 
     <section id="kbPane">
@@ -181,6 +182,11 @@ textarea{resize:vertical;min-height:110px;line-height:1.45}
         <select id="unSort"><option value="count">Most asked</option><option value="recent">Most recent</option></select>
       </div>
       <div id="unList"></div>
+    </section>
+  <section id="docPane" hidden>
+      <div class="note">Upload <b>PDF, DOCX or TXT</b> files. When no Q&amp;A entry matches a resident's question, the chatbot searches <b>Approved</b> documents and answers from them using Gemini. Scanned (image-only) files can't be read.</div>
+      <div style="margin-bottom:12px"><button class="btn primary" id="uploadDocBtn" type="button">+ Upload Document</button></div>
+      <div id="docList"></div>
     </section>
   </main>
 </div>
@@ -209,6 +215,18 @@ textarea{resize:vertical;min-height:110px;line-height:1.45}
     <p id="attachQ" style="font-weight:800;color:var(--text-main);font-size:13px;margin-bottom:12px;overflow-wrap:anywhere"></p>
     <div class="field"><label for="attachSel">Existing entry</label><select id="attachSel"></select></div>
     <div class="modal-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="attachBtn">Add</button></div>
+  </div>
+</div>
+
+<!-- Upload document -->
+<div class="modal-overlay" id="uploadModal">
+  <div class="modal-box" role="dialog" aria-modal="true">
+    <div class="modal-head"><h3>Upload Document</h3><button class="x" type="button" data-close>✕</button></div>
+    <div class="field"><label for="upFile">File (PDF, DOCX or TXT, max 5 MB)</label><input type="file" id="upFile" accept=".pdf,.docx,.txt"></div>
+    <div class="field"><label for="upName">Display name (optional)</label><input id="upName" maxlength="200" placeholder="Barangay Clearance Guidelines"></div>
+    <div class="field"><label for="upStatus">Status</label><select id="upStatus"><option value="approved">Approved (live)</option><option value="draft">Draft (hidden)</option></select></div>
+    <div id="upMsg" style="font-size:12px;font-weight:700;min-height:16px;margin-bottom:8px;color:var(--text-sub)"></div>
+    <div class="modal-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="upBtn">Upload</button></div>
   </div>
 </div>
 
@@ -273,7 +291,7 @@ $("sign-out-btn").addEventListener("click",async()=>{try{await signOut(auth)}cat
   catch(e){console.error(e);toast("Could not verify admin access. Please refresh.")}
 })();
 
-function start(){
+function start(){startDocs();
   const onErr=e=>{console.error(e);loadErr=true;renderAll()};
   onSnapshot(collection(db,KB),s=>{entries=s.docs.map(d=>({id:d.id,...d.data()}));loadErr=false;renderAll()},onErr);
   onSnapshot(collection(db,UN),s=>{unans=s.docs.map(d=>({id:d.id,...d.data()}));renderAll()},onErr);
@@ -283,7 +301,7 @@ function start(){
 // ---- tabs / filters ----
 document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{tab=b.dataset.tab;
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("on",t===b));
-  $("kbPane").hidden=tab!=="kb";$("unPane").hidden=tab!=="un";$("rtPane").hidden=tab!=="rt";$("addBtn").hidden=tab!=="kb"}));
+  $("kbPane").hidden=tab!=="kb";$("unPane").hidden=tab!=="un";$("rtPane").hidden=tab!=="rt";$("docPane").hidden=tab!=="doc";$("addBtn").hidden=tab!=="kb"}));
 ["kbSearch","kbCat","kbStatus","unSearch","unStatus","unSort","rtFilter"].forEach(id=>$(id).addEventListener("input",renderAll));
 $("addBtn").addEventListener("click",()=>openEditor());
 
@@ -428,6 +446,74 @@ $("attachBtn").addEventListener("click",async()=>{const id=$("attachSel").value;
   batch.update(doc(db,UN,attachUn.id),{status:"resolved",resolvedEntryId:id,reviewedBy:uid,reviewedAt:serverTimestamp()});
   const b=$("attachBtn");b.disabled=true;
   try{await batch.commit();close("attachModal");toast("Added as alternative question")}catch(e){fail(e)}b.disabled=false});
+
+// ================= DOCUMENTS: upload PDF / DOCX / TXT =================
+// Text is read in the browser, split into sections, and saved to aiDocuments + aiDocChunks.
+const DOCS="aiDocuments",CHUNKS="aiDocChunks",MAX_BYTES=5*1024*1024,MAX_CHUNKS=400,CHUNK_TARGET=1000,CHUNK_MAX=1600;
+const PDFJS="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",PDFWORKER="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js",MAMMOTH="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js";
+let docs=[];
+function startDocs(){onSnapshot(collection(db,DOCS),s=>{docs=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ts(b.createdAt)-ts(a.createdAt));renderDocs()},e=>{console.error(e);renderDocs()})}
+function renderDocs(){
+  $("docCount").textContent=docs.length?"("+docs.length+")":"";
+  const box=$("docList");
+  if(!docs.length){box.replaceChildren(h("div",{class:"empty"},"No documents uploaded yet."));return}
+  box.replaceChildren(...docs.map(d=>{const st=d.status||"draft";
+    return h("div",{class:"card"},
+      h("div",{class:"card-top"},
+        h("div",{style:"min-width:0"},h("h4",{},d.name),h("div",{class:"prev"},(d.chunkCount||0)+" sections · "+Math.round((d.charCount||0)/1000)+"k characters · uploaded "+when(d.createdAt))),
+        h("div",{class:"actions"},
+          h("button",{class:"btn sm",type:"button",onclick:()=>setDocStatus(d,st==="approved"?"draft":"approved")},st==="approved"?"Unpublish":"Publish"),
+          h("button",{class:"btn sm danger",type:"button",onclick:()=>askDelete("Delete “"+d.name+"”? The chatbot will stop using it.",()=>deleteDocument(d))},"Delete"))),
+      h("div",{class:"meta"},h("span",{class:"badge "+st},st==="approved"?"Approved":"Draft"),h("span",{class:"badge cat"},String(d.type||"").toUpperCase())))}))
+}
+async function setDocStatus(d,status){
+  try{const b=writeBatch(db);b.update(doc(db,DOCS,d.id),{status,updatedAt:serverTimestamp()});
+    for(let i=0;i<(d.chunkCount||0);i++)b.update(doc(db,CHUNKS,d.id+"_"+i),{status});
+    await b.commit();toast(status==="approved"?"Published":"Unpublished")}catch(e){fail(e)}
+}
+function deleteDocument(d){const b=writeBatch(db);
+  for(let i=0;i<(d.chunkCount||0);i++)b.delete(doc(db,CHUNKS,d.id+"_"+i));
+  b.delete(doc(db,DOCS,d.id));return b.commit()}
+const setUp=(m,err)=>{const e=$("upMsg");e.textContent=m||"";e.style.color=err?"var(--red-text)":"var(--text-sub)"};
+const loadScript=src=>new Promise((res,rej)=>{if(document.querySelector('script[src="'+src+'"]'))return res();const s=document.createElement("script");s.src=src;s.onload=res;s.onerror=()=>rej(new Error("Could not load a required library. Check your connection."));document.head.append(s)});
+async function extractText(file,ext){
+  const buf=await file.arrayBuffer();
+  if(ext==="txt")return new TextDecoder("utf-8").decode(buf);
+  if(ext==="docx"){await loadScript(MAMMOTH);return(await window.mammoth.extractRawText({arrayBuffer:buf})).value}
+  await loadScript(PDFJS);window.pdfjsLib.GlobalWorkerOptions.workerSrc=PDFWORKER;
+  const pdf=await window.pdfjsLib.getDocument({data:buf}).promise;let out="";
+  for(let p=1;p<=pdf.numPages;p++){setUp("Reading page "+p+" of "+pdf.numPages+"…");
+    const c=await(await pdf.getPage(p)).getTextContent();out+=c.items.map(i=>i.str+(i.hasEOL?"\n":" ")).join("")+"\n\n"}
+  return out}
+// Lines are kept (so lists and requirements stay readable); lines are packed into ~1000-character sections.
+function chunkText(raw){
+  const lines=[];raw.replace(/\r/g,"").split("\n").forEach(l=>{l=l.replace(/[ \t]+/g," ").trim();if(!l)return;
+    while(l.length>CHUNK_MAX){let c=l.lastIndexOf(". ",CHUNK_MAX);if(c<CHUNK_MAX/2)c=l.lastIndexOf(" ",CHUNK_MAX);if(c<1)c=CHUNK_MAX;lines.push(l.slice(0,c+1).trim());l=l.slice(c+1).trim()}
+    if(l)lines.push(l)});
+  const out=[];let cur="";
+  lines.forEach(l=>{if(cur&&(cur+"\n"+l).length>CHUNK_TARGET){out.push(cur);cur=l}else cur=cur?cur+"\n"+l:l});
+  if(cur)out.push(cur);return out}
+$("uploadDocBtn").addEventListener("click",()=>{$("upFile").value="";$("upName").value="";$("upStatus").value="approved";setUp("");open("uploadModal")});
+$("upBtn").addEventListener("click",async()=>{
+  const f=$("upFile").files[0];if(!f)return setUp("Choose a PDF, DOCX or TXT file first.",true);
+  const ext=(f.name.split(".").pop()||"").toLowerCase();
+  if(!["pdf","docx","txt"].includes(ext))return setUp("Only PDF, DOCX and TXT files are supported (old .doc files: save as .docx).",true);
+  if(f.size>MAX_BYTES)return setUp("File is larger than 5 MB.",true);
+  $("upBtn").disabled=true;
+  try{
+    setUp("Reading file…");
+    const text=await extractText(f,ext);
+    if(text.replace(/\s/g,"").length<50)throw new Error("No readable text found. Scanned or image-only files are not supported.");
+    const chunks=chunkText(text);
+    if(chunks.length>MAX_CHUNKS)throw new Error("This file is too long ("+chunks.length+" sections, limit "+MAX_CHUNKS+"). Split it into smaller files.");
+    setUp("Saving "+chunks.length+" sections…");
+    const status=$("upStatus").value,name=($("upName").value.trim()||f.name).slice(0,200),ref=doc(collection(db,DOCS)),b=writeBatch(db);
+    b.set(ref,{name,fileName:f.name.slice(0,200),type:ext,size:f.size,charCount:text.length,chunkCount:chunks.length,status,createdAt:serverTimestamp(),uploadedBy:uid});
+    chunks.forEach((c,i)=>b.set(doc(db,CHUNKS,ref.id+"_"+i),{docId:ref.id,docName:name,index:i,text:c,status,createdAt:serverTimestamp()}));
+    await b.commit();close("uploadModal");toast("Document added");
+  }catch(e){console.error(e);setUp(e.message||"Upload failed.",true)}
+  finally{$("upBtn").disabled=false}
+});
 </script>
 </body>
 </html>
