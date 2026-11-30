@@ -503,7 +503,7 @@ $("upBtn").addEventListener("click",async()=>{
   try{
     setUp("Reading file…");
     const text=await extractText(f,ext);
-    if(text.replace(/\s/g,"").length<50)throw new Error("No readable text found. Scanned or image-only files are not supported.");
+    if(text.replace(/\s/g,"").length<5)throw new Error("No readable text found. The file may be empty, scanned, or have its text inside images or text boxes.");
     const chunks=chunkText(text);
     if(chunks.length>MAX_CHUNKS)throw new Error("This file is too long ("+chunks.length+" sections, limit "+MAX_CHUNKS+"). Split it into smaller files.");
     setUp("Saving "+chunks.length+" sections…");
@@ -513,7 +513,7 @@ $("upBtn").addEventListener("click",async()=>{
     await b.commit();close("uploadModal");toast("Document added");
   }catch(e){console.error(e);setUp(e.message||"Upload failed.",true)}
   finally{$("upBtn").disabled=false}
-}); //
+});
 </script>
 </body>
 </html>
