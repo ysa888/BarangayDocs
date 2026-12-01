@@ -428,6 +428,9 @@ function syncOverlayData() {
             img.setAttribute('data-y', y.toFixed(1));
         }
         if (Number.isFinite(w)) img.setAttribute('data-w', w.toFixed(1));
+        // picture frames (photo / ID / QR) have their own height; it was never saved, so Preview used the default one
+        const h = parseFloat(img.style.height);
+        if (img.hasAttribute('data-img-field') && Number.isFinite(h) && h > 0) img.setAttribute('data-h', h.toFixed(1));
     });
 }
 
@@ -439,9 +442,9 @@ function restoreOverlayPositions() {
         if (img.style.position === 'absolute') return;
         const x = parseFloat(img.getAttribute('data-x')), y = parseFloat(img.getAttribute('data-y'));
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-        const w = parseFloat(img.getAttribute('data-w'));
+        const w = parseFloat(img.getAttribute('data-w')), hh = parseFloat(img.getAttribute('data-h'));
         applyImageLayout(img, img.getAttribute('data-layout'),
-            { x, y, width: w > 0 ? w : undefined, repeat: img.hasAttribute('data-repeat') });
+            { x, y, width: w > 0 ? w : undefined, height: hh > 0 ? hh : undefined, repeat: img.hasAttribute('data-repeat') });
     });
     fillEmptyParagraphs(editor.getBody());   // blank Word lines / image-only lines keep their height
 }
