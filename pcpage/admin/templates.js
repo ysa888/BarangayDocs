@@ -420,6 +420,7 @@ async function closeEditor() {
 function syncOverlayData() {
     if (!editor) return;
     editor.undoManager.ignore(() => fillEmptyParagraphs(editor.getBody()));
+    syncTextBoxData();
     editor.getBody().querySelectorAll('img[data-layout="behind"],img[data-layout="front"]').forEach(img => {
         const x = parseFloat(img.style.left), y = parseFloat(img.style.top), w = parseFloat(img.style.width);
         if (Number.isFinite(x) && Number.isFinite(y)) {
@@ -433,6 +434,7 @@ function syncOverlayData() {
 /** Puts behind / in-front images back at their saved spot after a template is loaded. */
 function restoreOverlayPositions() {
     if (!editor) return;
+    restoreTextBoxes();
     editor.getBody().querySelectorAll('img[data-layout="behind"],img[data-layout="front"]').forEach(img => {
         if (img.style.position === 'absolute') return;
         const x = parseFloat(img.getAttribute('data-x')), y = parseFloat(img.getAttribute('data-y'));
@@ -488,6 +490,12 @@ function ensureEditor() {
         // free-position images: move cursor, never the text cursor / native drag
         'img[data-layout="behind"],img[data-layout="front"]{cursor:move;-webkit-user-drag:none;user-select:none}',
         // selection frame + grips for behind / in-front images (editor-only, stripped on save)
+        '.tpl-textbox[data-layout="behind"],.tpl-textbox[data-layout="front"]{position:absolute;margin:0;max-width:none;outline:1px dashed #2a5298;outline-offset:1px}',
+        '.tpl-textbox[data-layout="behind"]{z-index:-1}.tpl-textbox[data-layout="front"]{z-index:5}',
+        '#tpl-tbovl{position:absolute;z-index:60;pointer-events:none;border:2px dashed #16834a;box-sizing:border-box}',
+        '#tpl-tbovl .tpl-grip{position:absolute;pointer-events:auto;background:#16834a;color:#fff;font:700 13px/20px sans-serif;text-align:center;width:22px;height:22px;border-radius:5px;user-select:none;touch-action:none}',
+        '#tpl-tbovl .tpl-grip.mv{left:-2px;top:-24px;cursor:move}',
+        '#tpl-tbovl .tpl-grip.rz{right:-8px;bottom:-8px;width:14px;height:14px;border-radius:3px;cursor:nwse-resize}',
         '#tpl-ovl{position:absolute;z-index:50;pointer-events:none;border:2px dashed #2a5298;box-sizing:border-box}',
         '#tpl-ovl .tpl-grip{position:absolute;pointer-events:auto;background:#2a5298;color:#fff;font:700 13px/20px sans-serif;text-align:center;width:22px;height:22px;border-radius:5px;user-select:none;touch-action:none}',
         '#tpl-ovl .tpl-grip.mv{left:-2px;top:-24px;cursor:move}',
@@ -515,7 +523,7 @@ function ensureEditor() {
         toolbar:
             'undo redo | blocks fontfamily fontsize | bold italic underline strikethrough | forecolor backcolor | ' +
             'alignleft aligncenter alignright alignjustify | lineheight | bullist numlist outdent indent | ' +
-            'table image imglayout hr | textbox rectshape vline | newpage blankpage | casebtn placeholders fieldcase | styles | removeformat',
+            'table image imglayout hr | textbox tbopts rectshape vline | newpage blankpage | casebtn placeholders fieldcase | styles | removeformat',
         style_formats: [
             { title: 'Paragraph spacing: compact', selector: 'p', styles: { marginTop: '0', marginBottom: '2pt' } },
             { title: 'Paragraph spacing: normal', selector: 'p', styles: { marginTop: '0', marginBottom: '8pt' } },
@@ -562,7 +570,7 @@ function ensureEditor() {
         file_picker_callback: pickImageFile,
         table_default_attributes: { border: '0' },
         table_default_styles: { width: '100%', 'border-collapse': 'collapse' },
-        extended_valid_elements: 'span[class|style|data-field|data-case],div[class|style|contenteditable],hr[class|style],p[class|style],td[class|style|colspan|rowspan],th[class|style|colspan|rowspan]',
+        extended_valid_elements: 'span[class|style|data-field|data-case],div[class|style|contenteditable|data-layout|data-x|data-y|data-w|data-h|data-repeat|data-tb-border|data-tb-fill],hr[class|style],p[class|style],td[class|style|colspan|rowspan],th[class|style|colspan|rowspan]',
         setup: (ed) => {
             editor = ed;
 
@@ -583,6 +591,7 @@ function ensureEditor() {
                 text: 'Text box', tooltip: 'Insert a bordered text area',
                 onAction: () => ed.insertContent('<div class=\"tpl-textbox\" contenteditable=\"true\">Type text here</div><p></p>')
             });
+            initTextBoxTools(ed);
             ed.ui.registry.addButton('rectshape', {
                 text: 'Rectangle', tooltip: 'Insert a decorative rectangle',
                 onAction: () => ed.insertContent('<span class=\"tpl-shape-rect\" contenteditable=\"false\"></span>')
@@ -773,6 +782,237 @@ function ensureEditor() {
             });
         }
     }).then(() => editor);
+}
+
+// ---------------------------------------------
+// Text boxes: in line with text, or FLOATING (in front of / behind the text) that can be dragged
+// anywhere on the page, resized with the corner grip, and fine-tuned in the "Text box options" dialog.
+// Position is saved in data-x / data-y / data-w / data-h (same idea as free-position images), so it
+// survives saving and is drawn on the right page in Preview / Print (templateengine.js pins it).
+// ---------------------------------------------
+let selBox = null;
+const TB_BORDERS = { none: 'none', thin: '1px solid #777', thick: '3px solid #333', dashed: '1px dashed #555', dotted: '2px dotted #555', blue: '2px solid #1B3A6B' };
+const TB_FILLS   = { none: 'transparent', white: '#ffffff', gray: '#f1f1f1', yellow: '#fff8d6', blue: '#e8f0fc', green: '#e9f5ee' };
+const isTextBox  = (n) => !!(n && n.classList && n.classList.contains('tpl-textbox'));
+const isFloatBox = (n) => isTextBox(n) && ['behind', 'front'].includes(n.getAttribute('data-layout'));
+const tbKey = (map, val) => Object.keys(map).find(k => map[k] === val) || null;
+
+function readTextBox(box) {
+    const st = box.style, r = box.getBoundingClientRect();
+    const border = st.border || '';
+    const fill = (st.backgroundColor || '').toLowerCase();
+    return {
+        layout: box.getAttribute('data-layout') || 'inline',
+        x: Math.round(parseFloat(st.left) || box.offsetLeft || 0),
+        y: Math.round(parseFloat(st.top) || box.offsetTop || 0),
+        width: Math.round(parseFloat(st.width) || r.width),
+        height: Math.round(parseFloat(st.minHeight) || r.height),
+        border: box.getAttribute('data-tb-border') || 'thin',
+        fill: box.getAttribute('data-tb-fill') || (fill ? 'white' : 'white'),
+        padding: Math.round(parseFloat(st.padding) || 8),
+        align: st.textAlign || 'left',
+        repeat: box.getAttribute('data-repeat') === '1'
+    };
+}
+
+function applyTextBox(box, o) {
+    const st = box.style;
+    ['position', 'left', 'top', 'zIndex', 'margin', 'float'].forEach(p => { st[p] = ''; });
+    const mode = ['inline', 'behind', 'front'].includes(o.layout) ? o.layout : 'inline';
+    if (mode === 'inline') { box.removeAttribute('data-layout'); box.removeAttribute('data-repeat'); }
+    else box.setAttribute('data-layout', mode);
+    const w = Math.max(40, Math.round(o.width) || 0), h = Math.max(20, Math.round(o.height) || 42);
+    st.boxSizing = 'border-box';
+    st.width = w + 'px';
+    st.minHeight = h + 'px';
+    st.padding = Math.max(0, Math.round(o.padding)) + 'px';
+    st.textAlign = o.align || 'left';
+    st.border = TB_BORDERS[o.border] || TB_BORDERS.thin;
+    st.backgroundColor = TB_FILLS[o.fill] || '#fff';
+    box.setAttribute('data-tb-border', TB_BORDERS[o.border] ? o.border : 'thin');
+    box.setAttribute('data-tb-fill', TB_FILLS[o.fill] ? o.fill : 'white');
+    if (mode === 'inline') { st.margin = '6px 0'; if (w >= editor.getBody().clientWidth - 4) st.width = ''; return; }
+    st.position = 'absolute';
+    st.left = Math.round(o.x) + 'px';
+    st.top = Math.round(o.y) + 'px';
+    st.margin = '0';
+    st.zIndex = mode === 'behind' ? '-1' : '5';
+    if (o.repeat) box.setAttribute('data-repeat', '1'); else box.removeAttribute('data-repeat');
+}
+
+function syncTextBoxData() {
+    if (!editor) return;
+    editor.getBody().querySelectorAll('.tpl-textbox[data-layout]').forEach(b => {
+        const x = parseFloat(b.style.left), y = parseFloat(b.style.top), w = parseFloat(b.style.width);
+        const h = parseFloat(b.style.minHeight) || b.getBoundingClientRect().height;
+        if (Number.isFinite(x) && Number.isFinite(y)) { b.setAttribute('data-x', x.toFixed(1)); b.setAttribute('data-y', y.toFixed(1)); }
+        if (Number.isFinite(w)) b.setAttribute('data-w', w.toFixed(1));
+        if (Number.isFinite(h)) b.setAttribute('data-h', h.toFixed(1));
+    });
+}
+
+function restoreTextBoxes() {
+    if (!editor) return;
+    editor.getBody().querySelectorAll('.tpl-textbox[data-layout]').forEach(b => {
+        if (b.style.position === 'absolute') return;
+        const x = parseFloat(b.getAttribute('data-x')), y = parseFloat(b.getAttribute('data-y'));
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        const cur = readTextBox(b);
+        applyTextBox(b, { ...cur, x, y,
+            width: parseFloat(b.getAttribute('data-w')) || cur.width,
+            height: parseFloat(b.getAttribute('data-h')) || cur.height,
+            repeat: b.getAttribute('data-repeat') === '1' });
+    });
+}
+
+function positionBoxHandle() {
+    if (!editor || !editor.getBody) return;
+    const body = editor.getBody();
+    if (!body) return;
+    let h = body.querySelector('#tpl-tbovl');
+    if (!selBox || !body.contains(selBox) || !isFloatBox(selBox)) { if (h) h.remove(); return; }
+    if (!h) {
+        h = editor.getDoc().createElement('div');
+        h.id = 'tpl-tbovl';
+        h.setAttribute('data-mce-bogus', 'all');
+        h.setAttribute('contenteditable', 'false');
+        h.innerHTML = '<div class="tpl-grip mv" data-mce-bogus="all" title="Drag to move">\u2725</div>' +
+                      '<div class="tpl-grip rz" data-mce-bogus="all" title="Drag to resize"></div>';
+        body.appendChild(h);
+    }
+    const cs = editor.getWin().getComputedStyle(body);
+    const r = selBox.getBoundingClientRect(), br = body.getBoundingClientRect();
+    h.style.left = (r.left - br.left - (parseFloat(cs.borderLeftWidth) || 0)).toFixed(1) + 'px';
+    h.style.top = (r.top - br.top - (parseFloat(cs.borderTopWidth) || 0)).toFixed(1) + 'px';
+    h.style.width = r.width.toFixed(1) + 'px';
+    h.style.height = r.height.toFixed(1) + 'px';
+}
+
+function afterTextBoxChange() {
+    syncTextBoxData();
+    editor.undoManager.add();
+    setDirty(true);
+    positionBoxHandle();
+    schedulePaginate();
+}
+
+function setTextBoxLayout(box, mode) {
+    if (!isTextBox(box)) { showToast('Click inside a text box first.', 3000); return; }
+    const cur = readTextBox(box);
+    // switching to floating keeps the box where it is on the page; width is capped to the text area
+    const x = box.offsetLeft, y = box.offsetTop;
+    editor.undoManager.transact(() => applyTextBox(box, { ...cur, layout: mode, x, y, width: Math.min(cur.width, 560) }));
+    selBox = box;
+    afterTextBoxChange();
+}
+
+function openTextBoxOptions(box) {
+    const ed = editor;
+    if (!isTextBox(box)) { showToast('Click inside a text box first.', 3000); return; }
+    const c = readTextBox(box);
+    const items = (m) => Object.keys(m).map(k => ({ value: k, text: k }));
+    const L = (arr) => arr.map(([value, text]) => ({ value, text }));
+    ed.windowManager.open({
+        title: 'Text box options',
+        body: {
+            type: 'panel',
+            items: [
+                { type: 'selectbox', name: 'layout', label: 'Position', items: L([['inline', 'In line with text'], ['front', 'Floating, in front of text (free move)'], ['behind', 'Floating, behind text (free move)']]) },
+                { type: 'grid', columns: 2, items: [
+                    { type: 'input', name: 'x', label: 'Left (px)', inputMode: 'numeric' },
+                    { type: 'input', name: 'y', label: 'Top (px)', inputMode: 'numeric' },
+                    { type: 'input', name: 'width', label: 'Width (px)', inputMode: 'numeric' },
+                    { type: 'input', name: 'height', label: 'Min height (px)', inputMode: 'numeric' },
+                    { type: 'input', name: 'padding', label: 'Inner space (px)', inputMode: 'numeric' },
+                    { type: 'selectbox', name: 'align', label: 'Text align', items: L([['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']]) },
+                    { type: 'selectbox', name: 'border', label: 'Border', items: L([['none', 'None'], ['thin', 'Thin'], ['thick', 'Thick'], ['dashed', 'Dashed'], ['dotted', 'Dotted'], ['blue', 'Blue']]) },
+                    { type: 'selectbox', name: 'fill', label: 'Background', items: L([['none', 'Transparent'], ['white', 'White'], ['gray', 'Light gray'], ['yellow', 'Light yellow'], ['blue', 'Light blue'], ['green', 'Light green']]) }
+                ] },
+                { type: 'checkbox', name: 'repeat', label: 'Repeat on every page (floating boxes only)' }
+            ]
+        },
+        initialData: { ...c, x: String(c.x), y: String(c.y), width: String(c.width), height: String(c.height), padding: String(c.padding) },
+        buttons: [{ type: 'cancel', text: 'Cancel' }, { type: 'submit', text: 'Apply', buttonType: 'primary' }],
+        onSubmit: (api) => {
+            const d = api.getData();
+            const n = (v, f) => { const k = parseFloat(v); return Number.isFinite(k) ? k : f; };
+            ed.undoManager.transact(() => applyTextBox(box, {
+                layout: d.layout, x: n(d.x, c.x), y: n(d.y, c.y), width: n(d.width, c.width), height: n(d.height, c.height),
+                padding: n(d.padding, 8), align: d.align, border: d.border, fill: d.fill, repeat: !!d.repeat
+            }));
+            selBox = box;
+            api.close();
+            afterTextBoxChange();
+        }
+    });
+}
+
+function initTextBoxTools(ed) {
+    const boxAt = () => { const n = ed.selection.getNode(); return n && n.closest ? n.closest('.tpl-textbox') : null; };
+
+    ed.ui.registry.addButton('tbopts', {
+        text: 'Box options', tooltip: 'Position, size, border and background of the selected text box',
+        onAction: () => openTextBoxOptions(boxAt())
+    });
+    ed.ui.registry.addContextToolbar('tbctx', {
+        predicate: (n) => isTextBox(n) && !n.closest('#tpl-tbovl'),
+        items: 'tbmenu tbopts',
+        position: 'node', scope: 'node'
+    });
+    ed.ui.registry.addMenuButton('tbmenu', {
+        text: 'Text box layout', tooltip: 'In line, or free to move',
+        fetch: (cb) => cb([
+            ['inline', 'In line with text'], ['front', 'Floating: in front (drag anywhere)'], ['behind', 'Floating: behind text']
+        ].map(([mode, label]) => ({ type: 'menuitem', text: label, onAction: () => setTextBoxLayout(boxAt(), mode) })))
+    });
+
+    ed.on('init', () => {
+        const b = ed.getBody();
+        let drag = null;
+        const grip = (e) => { const t = e.target; return t && t.classList && t.classList.contains('tpl-grip') && t.closest('#tpl-tbovl') ? t : null; };
+        b.addEventListener('mousedown', (e) => { if (grip(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
+        b.addEventListener('pointerdown', (e) => {
+            const g = grip(e);
+            if (e.button !== 0 || !g || !selBox) return;
+            e.preventDefault(); e.stopPropagation();
+            const r = selBox.getBoundingClientRect();
+            drag = { id: e.pointerId, mode: g.classList.contains('rz') ? 'resize' : 'move', sx: e.clientX, sy: e.clientY,
+                     ox: parseFloat(selBox.style.left) || 0, oy: parseFloat(selBox.style.top) || 0, ow: r.width, oh: r.height };
+            try { b.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+        }, true);
+        b.addEventListener('pointermove', (e) => {
+            if (!drag || e.pointerId !== drag.id || !selBox) return;
+            const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+            if (drag.mode === 'move') {
+                selBox.style.left = Math.max(0, drag.ox + dx).toFixed(1) + 'px';
+                selBox.style.top = Math.max(0, drag.oy + dy).toFixed(1) + 'px';
+            } else {
+                selBox.style.width = Math.max(40, drag.ow + dx).toFixed(1) + 'px';
+                selBox.style.minHeight = Math.max(20, drag.oh + dy).toFixed(1) + 'px';
+            }
+            positionBoxHandle();
+        });
+        const end = () => {
+            if (!drag) return;
+            try { b.releasePointerCapture(drag.id); } catch (_) { /* ignore */ }
+            drag = null;
+            afterTextBoxChange();
+        };
+        b.addEventListener('pointerup', end);
+        b.addEventListener('pointercancel', end);
+        ed.getDoc().addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || !selBox || grip(e)) return;
+            if (e.target && e.target.closest && e.target.closest('.tpl-textbox') === selBox) return;
+            selBox = null; positionBoxHandle();
+        }, true);
+    });
+    ed.on('NodeChange', (e) => {
+        const n = e.element, box = n && n.closest ? n.closest('.tpl-textbox') : null;
+        if (box && isFloatBox(box)) selBox = box;
+        else if (!(n && n.closest && n.closest('#tpl-tbovl'))) selBox = null;
+        positionBoxHandle();
+    });
+    ed.on('SetContent input change ExecCommand undo redo', () => positionBoxHandle());
 }
 
 // File picker for the image dialog (browse → blob → uploaded by images_upload_handler)

@@ -998,6 +998,7 @@ function pageBorderCss(s) {
 function shapeCss(sel) {
     return [
         `${sel} .tpl-textbox{display:block;box-sizing:border-box;min-height:42px;padding:8px 10px;border:1px solid #777;margin:6px 0}`,
+        `${sel} .tpl-textbox[data-layout="behind"],${sel} .tpl-textbox[data-layout="front"]{position:absolute;margin:0;max-width:none}`,
         `${sel} .tpl-section-box{display:block;box-sizing:border-box;padding:10px;border:1px solid #777;margin:8px 0}`,
         `${sel} .tpl-shape-rect{display:inline-block;box-sizing:border-box;width:120px;height:48px;border:2px solid #16834a;background:#e9f5ee;vertical-align:middle;margin:4px}`,
         `${sel} .tpl-shape-vline{display:inline-block;width:0;height:80px;border-left:2px solid #16834a;vertical-align:middle;margin:0 8px}`,
@@ -1062,7 +1063,8 @@ const SPLITTABLE = new Set([
     'P', 'DIV', 'SPAN', 'STRONG', 'B', 'EM', 'I', 'U', 'A', 'FONT', 'SMALL', 'SUB', 'SUP',
     'BLOCKQUOTE', 'PRE', 'CENTER', 'SECTION', 'ARTICLE', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT'
 ]);
-const OVERLAY_IMG_SEL = 'img[data-layout="behind"],img[data-layout="front"],img.img-behind,img.img-front';
+const OVERLAY_IMG_SEL = 'img[data-layout="behind"],img[data-layout="front"],img.img-behind,img.img-front,' +
+    '.tpl-textbox[data-layout="behind"],.tpl-textbox[data-layout="front"]';   // floating text boxes use the same pinning
 
 /**
  * Splits HTML into page-sized chunks by measuring it in a hidden iframe that
@@ -1125,7 +1127,10 @@ async function paginateHtml(html, g) {
             }
             const w = parseFloat(img.getAttribute('data-w')), h = parseFloat(img.getAttribute('data-h'));
             if (!(parseFloat(img.style.width) > 0) && w > 0) img.style.width = w.toFixed(1) + 'px';
-            if (!(parseFloat(img.style.height) > 0) && h > 0) img.style.height = h.toFixed(1) + 'px';
+            if (img.tagName !== 'IMG') {
+                if (!(parseFloat(img.style.minHeight) > 0) && h > 0) img.style.minHeight = h.toFixed(1) + 'px';
+                img.style.boxSizing = 'border-box';
+            } else if (!(parseFloat(img.style.height) > 0) && h > 0) img.style.height = h.toFixed(1) + 'px';
         });
         // Editor sheets are drawn P px apart (sheet height + gap), so an image's editor `top`
         // tells us its page (k) and its position on that page (top - k*P).
