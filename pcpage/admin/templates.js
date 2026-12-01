@@ -419,6 +419,15 @@ async function closeEditor() {
 /** Saves each free-position image's spot in data- attributes, which survive saving (inline position styles were being lost). */
 function syncOverlayData() {
     if (!editor) return;
+    // Picture frames (photo / ID / QR) of ANY layout: save their size in data-w / data-h. Inline styles can be lost on save,
+    // and then Preview / request pages fell back to the default size.
+    editor.getBody().querySelectorAll('img[data-img-field]').forEach(img => {
+        const r = img.getBoundingClientRect();
+        const w = parseFloat(img.style.width) || parseFloat(img.getAttribute('width')) || r.width;
+        const h = parseFloat(img.style.height) || parseFloat(img.getAttribute('height')) || r.height;
+        if (w > 0) img.setAttribute('data-w', w.toFixed(1));
+        if (h > 0) img.setAttribute('data-h', h.toFixed(1));
+    });
     editor.undoManager.ignore(() => fillEmptyParagraphs(editor.getBody()));
     syncTextBoxData();
     editor.getBody().querySelectorAll('img[data-layout="behind"],img[data-layout="front"]').forEach(img => {
@@ -437,6 +446,11 @@ function syncOverlayData() {
 /** Puts behind / in-front images back at their saved spot after a template is loaded. */
 function restoreOverlayPositions() {
     if (!editor) return;
+    editor.getBody().querySelectorAll('img[data-img-field]').forEach(img => {   // inline frames get their saved size back
+        const w = parseFloat(img.getAttribute('data-w')), h = parseFloat(img.getAttribute('data-h'));
+        if (w > 0 && !(parseFloat(img.style.width) > 0)) img.style.width = w + 'px';
+        if (h > 0 && !(parseFloat(img.style.height) > 0)) img.style.height = h + 'px';
+    });
     restoreTextBoxes();
     editor.getBody().querySelectorAll('img[data-layout="behind"],img[data-layout="front"]').forEach(img => {
         if (img.style.position === 'absolute') return;

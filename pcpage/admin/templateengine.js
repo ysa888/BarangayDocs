@@ -894,8 +894,10 @@ export function renderTemplateHtml(html, values, opts = {}) {
         const src = key === 'qr_code' ? opts.qrDataUrl : (opts.images || {})[key];
         // size the admin chose (saved as data-w / data-h by the editor) wins over the field's default size
         const dw = parseFloat(img.getAttribute('data-w')), dh = parseFloat(img.getAttribute('data-h'));
-        if (!img.style.width && !img.getAttribute('width')) img.style.width = (dw > 0 ? dw : cfg.w) + 'px';
-        if (!img.style.height && !img.getAttribute('height')) img.style.height = (dh > 0 ? dh : cfg.h) + 'px';
+        // the size saved by the editor (data-w / data-h) wins; inline style / attributes are only a fallback
+        img.style.width = (dw > 0 ? dw : (parseFloat(img.style.width) || parseFloat(img.getAttribute('width')) || cfg.w)) + 'px';
+        img.style.height = (dh > 0 ? dh : (parseFloat(img.style.height) || parseFloat(img.getAttribute('height')) || cfg.h)) + 'px';
+        img.removeAttribute('width'); img.removeAttribute('height');
         img.setAttribute('src', src || missingImageSrc(key === 'user_profile' ? 'No photo' : key === 'user_id' ? 'No ID image' : 'QR'));
         if (!img.getAttribute('alt')) img.setAttribute('alt', cfg.alt);
         applyFrameStyle(img);
